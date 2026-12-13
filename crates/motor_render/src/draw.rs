@@ -26,6 +26,12 @@ use motor_core::math::{Vec2, vec2};
 pub struct TextureId(pub(crate) u32);
 
 impl TextureId {
+    /// "Textura" especial: un rectángulo de color sólido (usa el tinte del sprite).
+    /// Sirve para prototipos sin imágenes.
+    pub const WHITE: TextureId = TextureId(u32::MAX);
+    /// "Textura" especial: un círculo de color sólido con bordes suaves.
+    pub const CIRCLE: TextureId = TextureId(u32::MAX - 1);
+
     /// Crea un identificador a partir de su número (para serializar o para
     /// enlazar con otros lenguajes). Un número que no corresponde a ninguna
     /// textura simplemente no se dibuja.
@@ -385,10 +391,15 @@ impl DrawList {
 
     /// Dibuja un sprite.
     pub fn sprite(&mut self, sprite: Sprite) {
+        let source = match sprite.texture {
+            TextureId::WHITE => QuadSource::Solid,
+            TextureId::CIRCLE => QuadSource::Disk,
+            texture => QuadSource::Texture(texture, sprite.region),
+        };
         self.push_quad(QuadCmd {
             space: self.space,
             layer: sprite.layer.unwrap_or(self.layer),
-            source: QuadSource::Texture(sprite.texture, sprite.region),
+            source,
             position: sprite.position,
             size: sprite.size,
             rotation: sprite.rotation,

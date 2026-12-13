@@ -1,9 +1,13 @@
 # Motor
 
 Motor de videojuegos propio para proyectos personales y docencia.
-Núcleo en **Rust**, renderizado con **wgpu** (Vulkan / DirectX 12 / Metal / WebGPU) y, más adelante, scripting en **Python**.
+Núcleo en **Rust**, renderizado con **wgpu** (Vulkan / DirectX 12 / Metal / WebGPU) y juegos escritos en **Python**.
 
 Diseño y roadmap completos: [docs/documento-de-diseno.md](docs/documento-de-diseno.md).
+
+| Mazmorra (Etapa 3, solo Python) | Fin de la partida |
+|---|---|
+| ![Mazmorra](docs/img/mazmorra.png) | ![Mazmorra: victoria](docs/img/mazmorra_victoria.png) |
 
 | Plataformas (Etapa 2) | Nivel 3: «La noche» |
 |---|---|
@@ -14,6 +18,16 @@ Diseño y roadmap completos: [docs/documento-de-diseno.md](docs/documento-de-dis
 | ![Pong](docs/img/pong.png) | ![Breakout](docs/img/breakout.png) | ![Sprites](docs/img/sprites.jpg) |
 
 ## Estado
+
+### Etapa 3 — Scripting en Python ✅
+
+- **Comando `motor`** (`crates/motor_cli`): `motor new mi_juego` crea un proyecto listo para jugar y `motor run mi_juego` lo ejecuta. Python va incrustado con [PyO3](https://pyo3.rs).
+- **Clase `Script`** con eventos `on_start`, `on_update(dt)`, `on_fixed_update(dt)`, `on_collision(otra)`, `on_collision_end(otra)` y `on_destroy`. Los campos de clase (`velocidad = 140`) se pueden cambiar desde la escena o al crear la entidad.
+- **API pensada para alumnos**: `Input`, `Draw`, `Camera`, `Scene`, `Time`, `Audio`, `Game`, `Vec2` y `Entity`. Ángulos en grados, colores como `"rojo"`, `"#ff8800"` o `(255, 136, 0)`, y vectores también como tuplas `(x, y)`.
+- **Recarga en caliente**: guarda un `.py` con el juego abierto y el código cambia **sin perder el estado** (posiciones, vidas...). Las escenas y los prefabs también se recargan; F5 reinicia la escena.
+- **Errores amables**: un error pausa el juego (no lo cierra) y muestra el archivo, la línea, el código y una pista en español (por ejemplo «¿Quisiste decir 'velocidad'?»). Al corregir y guardar, el juego sigue.
+- **Autocompletado**: `motor run` escribe `typings/motor.pyi` con tipos y documentación en español, y la plantilla configura VS Code para usarlo.
+- **Hito**: [`examples/mazmorra`](examples/mazmorra): juego de vista cenital con 2 niveles, disparos, enemigos, gemas, puertas y pociones, escrito **solo en Python**.
 
 ### Etapa 2 — Núcleo del runtime ✅
 
@@ -54,10 +68,43 @@ Diseño y roadmap completos: [docs/documento-de-diseno.md](docs/documento-de-dis
 | Rust (stable, ≥ 1.95) | `winget install Rustlang.Rustup` | <https://rustup.rs> |
 | Compilador de C++ / enlazador | Visual Studio Build Tools con «Desarrollo para el escritorio con C++» | `build-essential` |
 | Audio | — | `libasound2-dev` y `pkg-config` |
+| Python 3 (probado con 3.13), para los juegos en Python | `winget install Python.Python.3.13` | `python3-dev` |
+
+`motor` usa la misma versión de Python con la que se compiló, y esa versión debe estar instalada (en Windows, en el `PATH`) para ejecutarlo. Para compilar con otro Python, define `PYO3_PYTHON` con la ruta de su ejecutable.
+
+## Tu primer juego en Python
+
+```powershell
+cargo install --path crates/motor_cli   # instala el comando `motor` (una vez)
+motor new mi_juego
+motor run mi_juego
+```
+
+Abre la carpeta `mi_juego` en VS Code y edita `scripts/jugador.py` con el juego abierto:
+
+```python
+from motor import Input, Script
+
+
+class Jugador(Script):
+    velocidad = 140.0
+
+    def on_update(self, dt):
+        self.velocity = Input.vector() * self.velocidad   # WASD o flechas
+
+    def on_collision(self, otra):
+        if otra.has_tag("moneda"):
+            otra.destroy()
+```
+
+Un proyecto tiene `proyecto.json` (título, ventana, cámara, gravedad), `escenas/`, `prefabs/`, `scripts/`, `imagenes/` y `sonidos/`. En la escena, un script se asigna como componente: `"script": "jugador.Jugador"`, o `{"clase": "jugador.Jugador", "velocidad": 200}` para cambiar sus campos.
+
+Otras opciones: `motor run --escena escenas/otra.json`, `motor run --sin-recarga` y `motor stubs` (solo actualiza `typings/motor.pyi`). Sin instalarlo, también funciona `cargo run -p motor_cli -- run mi_juego`.
 
 ## Ejemplos
 
 ```powershell
+cargo run -p motor_cli -- run examples/mazmorra   # WASD, Espacio o clic dispara (Python)
 cargo run -p plataformas                # ←/→ y Espacio, R reinicia, M música
 cargo run -p pong                       # W/S, 2 = dos jugadores, P = pausa
 cargo run -p breakout                   # ratón o A/D, Espacio lanza, F3 depuración, M demo
@@ -86,7 +133,7 @@ Captura automática (se guarda y el juego se cierra, útil para pruebas y docume
 $env:MOTOR_SCREENSHOT = "captura.png"; $env:MOTOR_SCREENSHOT_FRAME = "120"; cargo run -p pong
 ```
 
-## Tu primer juego
+## Tu primer juego en Rust
 
 ```rust
 use motor::prelude::*;
@@ -180,18 +227,21 @@ crates/
   motor_scene/    ECS (hecs), transformaciones y jerarquía, física (rapier2d), tilemaps, escenas y prefabs JSON
   motor_audio/    sonido y música (kira)
   motor_runtime/  ventana, bucle de juego, input, assets con recarga en caliente, `Context` y trait `Game`
+  motor_python/   Python incrustado (PyO3): módulo `motor`, scripts, recarga, errores y stub `.pyi`
+  motor_cli/      comando `motor` (new, run, stubs) y plantilla de proyecto
 examples/
+  mazmorra/       Etapa 3: juego top-down solo en Python (proyecto de `motor`, no de Cargo)
   hola_ventana/   Etapa 0
   pong/           Etapa 1: formas, texto, resolución virtual
   breakout/       Etapa 1: colisiones, partículas, capas, depuración visual
   sprites/        Etapa 1: texturas, animación y prueba de rendimiento
   plataformas/    Etapa 2: 3 niveles JSON, física, enemigos, audio, parallax, recarga en caliente
 tools/
-  generar_assets/ pixel art (PNG) y sonidos (WAV) del ejemplo, generados por código
+  generar_assets/ pixel art (PNG) y sonidos (WAV) de los ejemplos, generados por código
 docs/
   documento-de-diseno.md
 ```
 
-## Siguiente: Etapa 3 — Scripting en Python
+## Siguiente: Etapa 4 — Editor v1
 
-Lógica de juego en Python (PyO3) con recarga en caliente de scripts y una API sencilla pensada para alumnos.
+Editor visual con `egui`: vista de la escena con gizmos, jerarquía, inspector (incluidos los campos de los scripts de Python), navegador de assets y Play/Pausa dentro del editor.

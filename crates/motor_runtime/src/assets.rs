@@ -219,16 +219,22 @@ impl Assets {
 /// Adaptador para que las escenas carguen imágenes y prefabs con el gestor.
 pub(crate) struct SceneLoader<'a> {
     pub assets: &'a mut Assets,
-    pub renderer: &'a mut Renderer,
+    /// `None` en un contexto sin ventana: entonces no se pueden cargar imágenes.
+    pub renderer: Option<&'a mut Renderer>,
 }
 
 impl SceneAssets for SceneLoader<'_> {
     fn texture(&mut self, path: &str) -> Result<(TextureId, (u32, u32)), String> {
+        let Some(renderer) = self.renderer.as_deref_mut() else {
+            return Err(format!(
+                "{path}: no se pueden cargar imágenes sin ventana (el renderizador no está listo)"
+            ));
+        };
         let id = self
             .assets
-            .texture(self.renderer, path, None)
+            .texture(renderer, path, None)
             .map_err(|e| e.to_string())?;
-        let size = self.renderer.texture_size(id).unwrap_or((1, 1));
+        let size = renderer.texture_size(id).unwrap_or((1, 1));
         Ok((id, size))
     }
 

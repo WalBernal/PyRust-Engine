@@ -1,0 +1,6 @@
+{
+  "python.analysis.stubPath": "typings",
+  "python.analysis.extraPaths": ["scripts"],
+  "python.analysis.typeCheckingMode": "basic",
+  "files.exclude": { "**/__pycache__": true }
+}

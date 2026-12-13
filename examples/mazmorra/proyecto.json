@@ -1,0 +1,10 @@
+{
+  "titulo": "Mazmorra",
+  "ventana": [1280, 720],
+  "escena": "escenas/nivel1.json",
+  "camara": { "alto": 180 },
+  "pixel_art": true,
+  "gravedad": [0, 0],
+  "unidad_fisica": 16,
+  "fondo": "#14151f"
+}

@@ -1,0 +1,10 @@
+{
+  "componentes": {
+    "sprite": { "imagen": "imagenes/limo.png", "cuadro": [16, 16], "capa": 4 },
+    "animador": { "animaciones": { "saltar": { "desde": 0, "cuadros": 2, "fps": 4 } } },
+    "colisionador": { "forma": "circulo", "radio": 6, "desplazamiento": [0, -2], "sensor": true },
+    "personaje": { "gravedad": 0 },
+    "etiquetas": ["enemigo"],
+    "script": "limo.Limo"
+  }
+}

@@ -333,7 +333,12 @@ fn parse_anchor(s: &str) -> Result<Anchor, String> {
 #[derive(Debug, Deserialize)]
 #[serde(deny_unknown_fields)]
 struct SpriteDef {
-    imagen: String,
+    /// Sin imagen, el sprite es una forma de color (`forma`).
+    #[serde(default)]
+    imagen: Option<String>,
+    /// `"caja"` (por defecto) o `"circulo"`; solo se usa sin `imagen`.
+    #[serde(default)]
+    forma: Option<String>,
     #[serde(default)]
     tamano: Option<[f32; 2]>,
     #[serde(default)]
@@ -367,7 +372,26 @@ fn load_sprite(
     assets: &mut dyn SceneAssets,
 ) -> Result<(), String> {
     let def: SpriteDef = parse(v)?;
-    let (texture, tex_size) = assets.texture(&def.imagen)?;
+    let (texture, tex_size) = match (&def.imagen, def.forma.as_deref()) {
+        (Some(_), Some(_)) => return Err("usa 'imagen' o 'forma', no las dos".to_owned()),
+        (Some(path), None) => assets.texture(path)?,
+        (None, shape) => {
+            let texture = match shape.unwrap_or("caja") {
+                "caja" => TextureId::WHITE,
+                "circulo" => TextureId::CIRCLE,
+                other => {
+                    return Err(format!("forma desconocida '{other}' (usa caja o circulo)"));
+                }
+            };
+            if def.tamano.is_none() {
+                return Err("un sprite sin 'imagen' necesita 'tamano'".to_owned());
+            }
+            if def.cuadro.is_some() {
+                return Err("'cuadro' solo tiene sentido con 'imagen'".to_owned());
+            }
+            (texture, (1, 1))
+        }
+    };
     let sheet = def
         .cuadro
         .map(|[w, h]| SpriteSheet::new(texture, tex_size, w, h));
@@ -601,6 +625,30 @@ pub fn spawn_prefab(
         },
         None,
     )
+}
+
+/// Crea una entidad (con sus hijos) a partir de su descripción en JSON, con
+/// el mismo formato que las entidades de una escena:
+/// `{ "prefab": "moneda", "nombre": "...", "posicion": [x, y], "componentes": {...} }`.
+///
+/// Devuelve la entidad principal y todas las creadas (ella primero, luego sus hijos).
+pub fn spawn_entity(
+    world: &mut World,
+    def: &Value,
+    registry: &ComponentRegistry,
+    assets: &mut dyn SceneAssets,
+) -> Result<(Entity, Vec<Entity>), SceneError> {
+    let def: EntityDef = serde_json::from_value(def.clone())
+        .map_err(|e| SceneError::Invalid(format!("entidad no válida: {e}")))?;
+    let mut created = LoadedScene::default();
+    let mut spawner = Spawner {
+        world,
+        registry,
+        assets,
+        out: &mut created,
+    };
+    let entity = spawner.entity(def, None)?;
+    Ok((entity, created.entities))
 }
 
 struct Spawner<'a> {
@@ -944,6 +992,39 @@ mod tests {
         let canon = scene.get("canon").unwrap();
         assert_eq!(*world.get::<&Vida>(nave).unwrap(), Vida { puntos: 3 });
         assert_eq!(world.get::<&Parent>(canon).unwrap().0, nave);
+    }
+
+    #[test]
+    fn sprites_sin_imagen_y_entidades_desde_json() {
+        let registry = ComponentRegistry::default();
+        let mut world = World::new();
+        let (e, all) = spawn_entity(
+            &mut world,
+            &json!({
+                "nombre": "bloque",
+                "posicion": [3, 4],
+                "componentes": { "sprite": { "forma": "circulo", "tamano": [8, 8], "color": "#ff0000" } },
+                "hijos": [ { "nombre": "ojo" } ]
+            }),
+            &registry,
+            &mut assets(),
+        )
+        .unwrap();
+        assert_eq!(all.len(), 2);
+        assert_eq!(all[0], e);
+        let sprite = *world.get::<&SpriteRenderer>(e).unwrap();
+        assert_eq!(sprite.texture, TextureId::CIRCLE);
+        assert_eq!(sprite.size, vec2(8.0, 8.0));
+
+        let err = spawn_entity(
+            &mut world,
+            &json!({ "componentes": { "sprite": { "forma": "caja" } } }),
+            &registry,
+            &mut assets(),
+        )
+        .unwrap_err()
+        .to_string();
+        assert!(err.contains("necesita 'tamano'"), "{err}");
     }
 
     #[test]

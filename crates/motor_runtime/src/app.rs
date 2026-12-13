@@ -302,32 +302,8 @@ impl<G: Game> App<G> {
             ctx.assets.poll(ctx.renderer.as_mut(), &mut ctx.audio);
         }
 
-        // 3. Lógica: pasos fijos (juego + física), luego update y animaciones
-        let steps = self.timestep.advance(self.ctx.time.delta());
-        let fixed_dt = self.timestep.step().as_secs_f32();
-        for _ in 0..steps {
-            systems::store_previous_transforms(&mut self.ctx.world);
-            self.game.fixed_update(&mut self.ctx);
-            let ctx = &mut self.ctx;
-            ctx.physics.step(&mut ctx.world, fixed_dt);
-        }
-        systems::animate_sprites(&mut self.ctx.world, self.ctx.time.delta_secs());
-        self.game.update(&mut self.ctx);
-
-        // 4. Dibujo: posiciones finales, lo que dibuje el juego y el mundo
-        let alpha = self.timestep.alpha();
-        systems::propagate_transforms(&mut self.ctx.world, alpha);
-        self.game.render(&mut self.ctx, alpha);
-        if self.ctx.draw_world {
-            let view = self.ctx.visible_world_rect().expanded(64.0);
-            let ctx = &mut self.ctx;
-            let (space, layer) = (ctx.draw.space(), ctx.draw.layer());
-            ctx.draw.set_space(Space::World);
-            systems::draw_tilemaps(&ctx.world, &mut ctx.draw, view);
-            systems::draw_sprites(&ctx.world, &mut ctx.draw);
-            ctx.draw.set_space(space);
-            ctx.draw.set_layer(layer);
-        }
+        // 3 y 4. Lógica y lista de dibujo
+        simulate(&mut self.ctx, &mut self.game, &mut self.timestep);
 
         // 3. Aplicar lo que el juego pidió
         if self.ctx.title_dirty {
@@ -375,6 +351,92 @@ impl<G: Game> App<G> {
             log::info!("cerrando tras {} cuadros", self.ctx.time.frame_count());
         }
         event_loop.exit();
+    }
+}
+
+/// Lógica de un cuadro, común a la ventana y al modo sin ventana.
+fn simulate<G: Game>(ctx: &mut Context, game: &mut G, timestep: &mut FixedTimestep) {
+    // Lógica: pasos fijos (juego + física), luego update y animaciones.
+    // En pausa no avanza la simulación (ni se acumula tiempo para después).
+    let steps = if ctx.paused {
+        0
+    } else {
+        timestep.advance(ctx.time.delta())
+    };
+    let fixed_dt = timestep.step().as_secs_f32();
+    for _ in 0..steps {
+        systems::store_previous_transforms(&mut ctx.world);
+        game.fixed_update(ctx);
+        ctx.physics.step(&mut ctx.world, fixed_dt);
+    }
+    if !ctx.paused {
+        systems::animate_sprites(&mut ctx.world, ctx.time.delta_secs());
+    }
+    game.update(ctx);
+
+    // Dibujo: posiciones finales, lo que dibuje el juego y el mundo.
+    let alpha = timestep.alpha();
+    systems::propagate_transforms(&mut ctx.world, alpha);
+    game.render(ctx, alpha);
+    if ctx.draw_world {
+        let view = ctx.visible_world_rect().expanded(64.0);
+        let (space, layer) = (ctx.draw.space(), ctx.draw.layer());
+        ctx.draw.set_space(Space::World);
+        systems::draw_tilemaps(&ctx.world, &mut ctx.draw, view);
+        systems::draw_sprites(&ctx.world, &mut ctx.draw);
+        ctx.draw.set_space(space);
+        ctx.draw.set_layer(layer);
+    }
+}
+
+/// Ejecuta un juego sin ventana, cuadro a cuadro. Sirve para pruebas
+/// automáticas y herramientas (por ejemplo, comprobar que un script no falla).
+///
+/// ```ignore
+/// let mut sim = Headless::new(Context::headless("assets", 60), MiJuego);
+/// sim.start();
+/// sim.frames(120, 1.0 / 60.0); // dos segundos de juego
+/// ```
+pub struct Headless<G: Game> {
+    /// Contexto del juego (se puede inspeccionar y modificar entre cuadros).
+    pub ctx: Context,
+    /// El juego.
+    pub game: G,
+    timestep: FixedTimestep,
+}
+
+impl<G: Game> Headless<G> {
+    /// Prepara la simulación (todavía no llama a `start`).
+    pub fn new(ctx: Context, game: G) -> Self {
+        let timestep = FixedTimestep::from_step(ctx.time.fixed_delta());
+        Self {
+            ctx,
+            game,
+            timestep,
+        }
+    }
+
+    /// Llama a `Game::start`.
+    pub fn start(&mut self) {
+        self.game.start(&mut self.ctx);
+    }
+
+    /// Avanza un cuadro de `delta_secs` segundos.
+    pub fn frame(&mut self, delta_secs: f32) {
+        self.ctx
+            .time
+            .advance(Duration::from_secs_f32(delta_secs.max(0.0)));
+        self.ctx.assets.poll(None, &mut self.ctx.audio);
+        simulate(&mut self.ctx, &mut self.game, &mut self.timestep);
+        self.ctx.draw.clear();
+        self.ctx.input.end_frame();
+    }
+
+    /// Avanza `count` cuadros de `delta_secs` segundos.
+    pub fn frames(&mut self, count: u32, delta_secs: f32) {
+        for _ in 0..count {
+            self.frame(delta_secs);
+        }
     }
 }
 

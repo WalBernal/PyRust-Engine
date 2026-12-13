@@ -11,6 +11,7 @@ use motor_render::{
     TextureId,
 };
 use motor_scene::{ComponentRegistry, Entity, LoadedScene, Physics, SceneError, World};
+use serde_json::Value;
 
 use crate::assets::{AssetError, Assets, SceneLoader};
 use crate::input::Input;
@@ -41,6 +42,9 @@ pub struct Context {
     pub components: ComponentRegistry,
     /// ¿Dibujar automáticamente los sprites y tilemaps del mundo? (Sí, por defecto.)
     pub draw_world: bool,
+    /// Simulación en pausa: no se llama a `fixed_update` ni avanzan la física
+    /// y las animaciones. `update` y `render` siguen (para menús y mensajes).
+    pub paused: bool,
 
     pub(crate) renderer: Option<Renderer>,
     pub(crate) fps: FpsCounter,
@@ -74,6 +78,7 @@ impl Context {
             assets,
             components: ComponentRegistry::default(),
             draw_world: true,
+            paused: false,
             renderer: None,
             fps: FpsCounter::default(),
             window_size: (0, 0),
@@ -84,6 +89,24 @@ impl Context {
             exit_requested: false,
             last_stats: FrameStats::default(),
         }
+    }
+
+    /// Contexto sin ventana, GPU ni sonido, para pruebas automáticas y
+    /// herramientas. Funciona todo salvo cargar imágenes y fuentes.
+    ///
+    /// `fixed_hz` es la frecuencia de los pasos fijos (60 en un juego normal).
+    pub fn headless(assets_dir: impl AsRef<Path>, fixed_hz: u32) -> Self {
+        let step = std::time::Duration::from_secs_f64(1.0 / f64::from(fixed_hz.max(1)));
+        let mut ctx = Self::new(
+            Time::new(step),
+            "Motor (sin ventana)".to_owned(),
+            false,
+            Camera2D::default(),
+            Assets::new(assets_dir.as_ref(), false),
+            Audio::silent(),
+        );
+        ctx.window_size = (1280, 720);
+        ctx
     }
 
     // --- Ventana y bucle ---------------------------------------------------
@@ -200,13 +223,9 @@ impl Context {
         let full = self.assets.path(path);
         let json = std::fs::read_to_string(&full)
             .map_err(|e| SceneError::Asset(format!("{}: {e}", full.display())))?;
-        let renderer = self
-            .renderer
-            .as_mut()
-            .ok_or_else(|| SceneError::Asset("el renderizador aún no está listo".to_owned()))?;
         let mut loader = SceneLoader {
             assets: &mut self.assets,
-            renderer,
+            renderer: self.renderer.as_mut(),
         };
         let scene = motor_scene::load_scene(&mut self.world, &json, &self.components, &mut loader)
             .map_err(|e| match e {
@@ -228,13 +247,9 @@ impl Context {
 
     /// Crea una entidad a partir de un prefab (`assets/prefabs/<nombre>.json`).
     pub fn spawn_prefab(&mut self, name: &str, position: Vec2) -> Result<Entity, SceneError> {
-        let renderer = self
-            .renderer
-            .as_mut()
-            .ok_or_else(|| SceneError::Asset("el renderizador aún no está listo".to_owned()))?;
         let mut loader = SceneLoader {
             assets: &mut self.assets,
-            renderer,
+            renderer: self.renderer.as_mut(),
         };
         motor_scene::spawn_prefab(
             &mut self.world,
@@ -243,6 +258,17 @@ impl Context {
             &self.components,
             &mut loader,
         )
+    }
+
+    /// Crea una entidad descrita en JSON, con el mismo formato que las
+    /// entidades de una escena. Devuelve la entidad y todas las creadas
+    /// (ella primero, luego sus hijos).
+    pub fn spawn_json(&mut self, def: &Value) -> Result<(Entity, Vec<Entity>), SceneError> {
+        let mut loader = SceneLoader {
+            assets: &mut self.assets,
+            renderer: self.renderer.as_mut(),
+        };
+        motor_scene::spawn_entity(&mut self.world, def, &self.components, &mut loader)
     }
 
     /// Borra todas las entidades y cuerpos físicos.

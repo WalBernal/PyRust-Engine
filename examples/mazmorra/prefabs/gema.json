@@ -1,0 +1,8 @@
+{
+  "componentes": {
+    "sprite": { "imagen": "imagenes/gema.png", "cuadro": [12, 12], "capa": 3 },
+    "animador": { "animaciones": { "brillar": { "desde": 0, "cuadros": 4, "fps": 6 } } },
+    "colisionador": { "forma": "circulo", "radio": 5, "sensor": true },
+    "etiquetas": ["gema"]
+  }
+}

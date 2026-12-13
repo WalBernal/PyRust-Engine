@@ -320,6 +320,41 @@ impl Physics {
         out
     }
 
+    /// Entidades que tocan a `entity`: las que se solapan con sus sensores y
+    /// las que chocan con ella (contactos entre cuerpos sólidos).
+    ///
+    /// Nota: rapier no calcula contactos entre un cuerpo cinemático (como un
+    /// personaje) y uno fijo; para eso están `grounded` y `hit_wall`.
+    pub fn touching(&self, entity: Entity) -> Vec<Entity> {
+        let mut out = self.overlapping(entity);
+        let Some(h) = self.handles.get(&entity) else {
+            return out;
+        };
+        let Some(body) = self.world.bodies.get(h.body) else {
+            return out;
+        };
+        for &collider in body.colliders() {
+            for pair in self.world.contact_pairs_with(collider) {
+                if !pair.has_any_active_contact() {
+                    continue;
+                }
+                let other = if pair.collider1 == collider {
+                    pair.collider2
+                } else {
+                    pair.collider1
+                };
+                if let Some(c) = self.world.colliders.get(other)
+                    && let Some(e) = entity_from_user_data(c.user_data)
+                    && e != entity
+                    && !out.contains(&e)
+                {
+                    out.push(e);
+                }
+            }
+        }
+        out
+    }
+
     /// Lanza un rayo y devuelve la primera entidad sólida que toca y el punto.
     pub fn raycast(
         &self,

@@ -1,0 +1,7 @@
+{
+  "componentes": {
+    "sprite": { "imagen": "imagenes/pocion.png", "capa": 3 },
+    "colisionador": { "forma": "circulo", "radio": 5, "sensor": true },
+    "etiquetas": ["pocion"]
+  }
+}

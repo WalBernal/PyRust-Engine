@@ -1,0 +1,7 @@
+{
+  "componentes": {
+    "sprite": { "forma": "circulo", "tamano": [12, 12], "color": "#ffd54f" },
+    "colisionador": { "forma": "circulo", "radio": 6, "sensor": true },
+    "etiquetas": ["moneda"]
+  }
+}

@@ -108,31 +108,34 @@ motor/
 
 ```python
 # scripts/jugador.py
-from motor import Script, Input, Key, Vec2
+from motor import Script, Input, Key, Scene, Vec2
 
 class Jugador(Script):
-    velocidad: float = 200.0          # aparece editable en el inspector
+    velocidad: float = 200.0          # se puede cambiar desde la escena (y en el futuro, el inspector)
 
     def on_start(self):
         self.vida = 3
 
     def on_update(self, dt: float):
         dir = Vec2(Input.axis(Key.A, Key.D), Input.axis(Key.S, Key.W))
-        self.transform.position += dir.normalized() * self.velocidad * dt
+        self.position += dir.normalized() * self.velocidad * dt
+        # (o, con física: self.velocity = Input.vector() * self.velocidad)
 
     def on_collision(self, otro):
         if otro.has_tag("enemigo"):
             self.vida -= 1
             if self.vida <= 0:
-                self.scene.load("game_over")
+                Scene.load("escenas/game_over.json")
 ```
+
+Así funciona desde la Etapa 3 (ver `examples/mazmorra` y la plantilla de `motor new`).
 
 ### 6.2 Características
 
 - **Hot reload:** se guarda el `.py` y el juego se actualiza sin reiniciar (conservando el estado cuando sea posible).
 - **Stubs `.pyi` generados** desde Rust → autocompletado y tipos en VS Code/Antigravity, y contexto preciso para la IA.
 - **Errores amigables:** traza de Python con el archivo y línea del alumno, sin ruido de Rust; el juego se pausa en lugar de cerrarse.
-- **Modo "aula":** límites de tiempo por script y lista de módulos permitidos.
+- **Modo "aula":** límites de tiempo por script y lista de módulos permitidos *(pendiente)*.
 
 ### 6.3 Regla de rendimiento
 
@@ -199,16 +202,17 @@ Estimaciones para **una persona a tiempo parcial (~10–15 h/semana)**. Con apoy
 - **Hito:** juego de plataformas con 2–3 niveles cargados desde archivos.
 - **Resultado:** `examples/plataformas` con 3 niveles, enemigos, monedas, pinchos, audio y parallax, todo descrito en JSON (decisión D5: JSON). La recarga en caliente cubre imágenes, sonidos, prefabs y niveles. Los tilemaps se escriben como texto con leyenda; la importación de Tiled/LDtk queda pendiente para cuando exista el editor (Etapa 4). Los assets del ejemplo se generan por código (`tools/generar_assets`).
 
-### Etapa 3 — Scripting en Python (1–2 meses)
+### Etapa 3 — Scripting en Python (1–2 meses) ✅ completada
 - Bindings PyO3, clase `Script`, eventos (`on_start`, `on_update`, `on_collision`…).
 - Recarga en caliente, stubs `.pyi`, errores amigables.
 - CLI: `motor new`, `motor run`.
 - **Hito:** un alumno (o tú, fingiendo serlo) hace un juego top-down **solo en Python**.
+- **Resultado:** `examples/mazmorra`, con 2 niveles, disparos, enemigos que persiguen, gemas, puertas, pociones, marcador y música, escrito solo en Python (4 scripts y archivos JSON). Python se incrusta en el ejecutable `motor` (crate `motor_cli`), que crea proyectos desde una plantilla (`motor new`) y los ejecuta (`motor run`). La API de Python usa nombres en inglés (`Input`, `Scene`, `Draw`, `Camera`, `Audio`, `Time`, `Game`, `Vec2`, `Entity`), y los mensajes y documentación van en español. Al guardar un `.py`, los objetos existentes cambian de clase y **conservan su estado**. Un error pausa el juego y muestra el archivo, la línea y una pista. El stub `.pyi` se escribe en `typings/` en cada `motor run` y una prueba comprueba que coincide con el módulo. Las pruebas del puente usan un modo sin ventana (`Headless`) que también servirá al futuro `run_game` del servidor MCP. **Pendiente:** el modo «aula» (límites de tiempo por script y módulos permitidos) y las consultas por lotes (§6.3), que se harán cuando un caso real los necesite.
 
 ### Etapa 4 — Editor v1 (2–3 meses)
 - egui + viewport, jerarquía, inspector por reflexión, navegador de assets.
 - Play/Pause/Step con restauración de escena, deshacer/rehacer por comandos.
-- Integración "abrir en VS Code/Antigravity".
+- Integración "abrir en VS Code/Antigravity" (Mi idea era crear un IDE básico para trabajar con el motor).
 - **Hito:** construir un nivel completo sin tocar archivos a mano.
 
 ### Etapa 5 — IA y herramientas (1 mes)

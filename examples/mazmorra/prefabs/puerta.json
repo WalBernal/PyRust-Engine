@@ -1,0 +1,7 @@
+{
+  "componentes": {
+    "sprite": { "imagen": "imagenes/puerta.png", "capa": 2 },
+    "colisionador": { "forma": "caja", "tamano": [16, 16] },
+    "etiquetas": ["puerta"]
+  }
+}

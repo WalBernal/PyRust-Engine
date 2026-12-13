@@ -1,0 +1,23 @@
+[package]
+name = "motor_python"
+description = "Scripting en Python para Motor (PyO3): clase Script, eventos y recarga en caliente."
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+publish.workspace = true
+
+[dependencies]
+motor_core.workspace = true
+motor_render.workspace = true
+motor_runtime.workspace = true
+motor_scene.workspace = true
+motor_audio.workspace = true
+pyo3.workspace = true
+scoped-tls-hkt.workspace = true
+serde.workspace = true
+serde_json.workspace = true
+log.workspace = true
+
+[lints]
+workspace = true

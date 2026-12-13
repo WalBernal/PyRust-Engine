@@ -1,0 +1,8 @@
+{
+  "titulo": "{{titulo}}",
+  "ventana": [1280, 720],
+  "escena": "escenas/principal.json",
+  "camara": { "alto": 360 },
+  "gravedad": [0, 0],
+  "fondo": "#1d2433"
+}

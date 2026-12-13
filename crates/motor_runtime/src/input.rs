@@ -82,9 +82,10 @@ impl Input {
         self.scroll
     }
 
-    // --- Usado por el runtime ---------------------------------------------
+    // --- Usado por el runtime (y por pruebas que simulan input) --------------
 
-    pub(crate) fn press_key(&mut self, key: KeyCode) {
+    /// Simula que se pulsa una tecla (el runtime lo llama con el teclado real).
+    pub fn press_key(&mut self, key: KeyCode) {
         // `insert` devuelve false si ya estaba pulsada: así ignoramos la
         // autorrepetición del sistema operativo al mantener una tecla.
         if self.keys_down.insert(key) {
@@ -92,25 +93,29 @@ impl Input {
         }
     }
 
-    pub(crate) fn release_key(&mut self, key: KeyCode) {
+    /// Simula que se suelta una tecla.
+    pub fn release_key(&mut self, key: KeyCode) {
         if self.keys_down.remove(&key) {
             self.keys_released.insert(key);
         }
     }
 
-    pub(crate) fn press_button(&mut self, button: MouseButton) {
+    /// Simula que se pulsa un botón del ratón.
+    pub fn press_button(&mut self, button: MouseButton) {
         if self.buttons_down.insert(button) {
             self.buttons_pressed.insert(button);
         }
     }
 
-    pub(crate) fn release_button(&mut self, button: MouseButton) {
+    /// Simula que se suelta un botón del ratón.
+    pub fn release_button(&mut self, button: MouseButton) {
         if self.buttons_down.remove(&button) {
             self.buttons_released.insert(button);
         }
     }
 
-    pub(crate) fn set_mouse_position(&mut self, x: f32, y: f32) {
+    /// Simula que el cursor se mueve a `(x, y)` (píxeles de la ventana).
+    pub fn set_mouse_position(&mut self, x: f32, y: f32) {
         self.mouse_position = (x, y);
     }
 

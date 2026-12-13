@@ -93,6 +93,22 @@ impl Color {
         Self::srgb(r + m, g + m, b + m)
     }
 
+    /// Componentes sRGB entre 0 y 255 (como en CSS); la opacidad, también 0..255.
+    ///
+    /// ```
+    /// # use motor_core::Color;
+    /// assert_eq!(Color::from_hex("#ff8000").unwrap().to_srgba_u8(), [255, 128, 0, 255]);
+    /// ```
+    pub fn to_srgba_u8(self) -> [u8; 4] {
+        let byte = |c: f32| (c.clamp(0.0, 1.0) * 255.0).round() as u8;
+        [
+            byte(linear_to_srgb(self.r)),
+            byte(linear_to_srgb(self.g)),
+            byte(linear_to_srgb(self.b)),
+            byte(self.a),
+        ]
+    }
+
     /// Devuelve el mismo color con otra opacidad.
     pub fn with_alpha(self, a: f32) -> Self {
         Self { a, ..self }
@@ -125,9 +141,26 @@ fn srgb_to_linear(c: f32) -> f32 {
     }
 }
 
+/// Convierte un componente lineal (0..1) a sRGB.
+fn linear_to_srgb(c: f32) -> f32 {
+    let c = c.clamp(0.0, 1.0);
+    if c <= 0.003_130_8 {
+        c * 12.92
+    } else {
+        1.055 * c.powf(1.0 / 2.4) - 0.055
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn ida_y_vuelta_srgb_u8() {
+        for v in [0u8, 1, 10, 54, 128, 200, 254, 255] {
+            assert_eq!(Color::srgb_u8(v, v, v).to_srgba_u8(), [v, v, v, 255]);
+        }
+    }
 
     fn casi_igual(a: Color, b: Color) -> bool {
         const EPS: f32 = 1e-4;

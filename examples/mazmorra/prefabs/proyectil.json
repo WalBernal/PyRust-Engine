@@ -1,0 +1,10 @@
+{
+  "componentes": {
+    "sprite": { "imagen": "imagenes/proyectil.png", "cuadro": [8, 8], "capa": 6 },
+    "animador": { "animaciones": { "girar": { "desde": 0, "cuadros": 4, "fps": 16 } } },
+    "colisionador": { "forma": "circulo", "radio": 3 },
+    "cuerpo": { "tipo": "dinamico", "gravedad": 0, "sin_rotacion": true },
+    "etiquetas": ["proyectil"],
+    "script": "proyectil.Proyectil"
+  }
+}

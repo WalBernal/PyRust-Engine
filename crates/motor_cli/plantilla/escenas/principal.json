@@ -1,0 +1,33 @@
+{
+  "nombre": "Sala principal",
+  "entidades": [
+    {
+      "nombre": "jugador",
+      "posicion": [0, 0],
+      "componentes": {
+        "sprite": { "tamano": [16, 16], "color": "#4fc3f7", "capa": 5 },
+        "colisionador": { "forma": "caja", "tamano": [16, 16] },
+        "personaje": { "gravedad": 0 },
+        "script": { "clase": "jugador.Jugador", "velocidad": 140 }
+      }
+    },
+    { "nombre": "juego", "componentes": { "script": "juego.Juego" } },
+
+    { "prefab": "moneda", "posicion": [-120, 80] },
+    { "prefab": "moneda", "posicion": [120, 80] },
+    { "prefab": "moneda", "posicion": [-120, -80] },
+    { "prefab": "moneda", "posicion": [120, -80] },
+    { "prefab": "moneda", "posicion": [0, 120] },
+
+    { "prefab": "pared", "posicion": [0, 166], "componentes": {
+        "sprite": { "tamano": [560, 12] }, "colisionador": { "tamano": [560, 12] } } },
+    { "prefab": "pared", "posicion": [0, -166], "componentes": {
+        "sprite": { "tamano": [560, 12] }, "colisionador": { "tamano": [560, 12] } } },
+    { "prefab": "pared", "posicion": [-274, 0], "componentes": {
+        "sprite": { "tamano": [12, 344] }, "colisionador": { "tamano": [12, 344] } } },
+    { "prefab": "pared", "posicion": [274, 0], "componentes": {
+        "sprite": { "tamano": [12, 344] }, "colisionador": { "tamano": [12, 344] } } },
+    { "prefab": "pared", "posicion": [-60, 0] },
+    { "prefab": "pared", "posicion": [60, 0] }
+  ]
+}

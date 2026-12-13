@@ -1,0 +1,6 @@
+{
+  "componentes": {
+    "colisionador": { "forma": "caja", "tamano": [8, 8], "sensor": true },
+    "etiquetas": ["salida"]
+  }
+}

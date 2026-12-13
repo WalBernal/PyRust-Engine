@@ -1,0 +1,18 @@
+[package]
+name = "motor_cli"
+description = "El comando `motor`: crear y ejecutar juegos escritos en Python."
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+publish.workspace = true
+
+[[bin]]
+name = "motor"
+path = "src/main.rs"
+
+[dependencies]
+motor_python.workspace = true
+
+[lints]
+workspace = true

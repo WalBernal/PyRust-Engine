@@ -1,0 +1,16 @@
+{
+  "nombre": "heroe",
+  "componentes": {
+    "sprite": { "imagen": "imagenes/heroe.png", "cuadro": [16, 16], "capa": 5 },
+    "animador": {
+      "animaciones": {
+        "quieto": { "desde": 0, "cuadros": 2, "fps": 2 },
+        "andar": { "desde": 2, "cuadros": 4, "fps": 10 }
+      }
+    },
+    "colisionador": { "forma": "caja", "tamano": [10, 8], "desplazamiento": [0, -4] },
+    "personaje": { "gravedad": 0 },
+    "etiquetas": ["heroe"],
+    "script": "heroe.Heroe"
+  }
+}

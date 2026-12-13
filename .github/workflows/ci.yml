@@ -24,6 +24,12 @@ jobs:
           components: rustfmt, clippy
       - uses: Swatinem/rust-cache@v2
 
+      # Los scripts de los juegos se ejecutan con un Python incrustado (PyO3):
+      # hace falta la biblioteca de Python para enlazar y para las pruebas.
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.13"
+
       # El audio (kira → cpal) necesita las cabeceras de ALSA en Linux.
       - name: Dependencias de Linux
         if: runner.os == 'Linux'
@@ -35,3 +41,7 @@ jobs:
         run: cargo clippy --workspace --all-targets
       - name: Tests
         run: cargo test --workspace
+
+      # El juego del hito de la Etapa 3: sus scripts deben compilar en Python.
+      - name: Scripts de Python de los ejemplos
+        run: python -m compileall -q examples/mazmorra/scripts crates/motor_cli/plantilla/scripts

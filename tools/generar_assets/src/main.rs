@@ -1,12 +1,13 @@
-//! Genera por código los assets del ejemplo de plataformas: *pixel art* en PNG
+//! Genera por código los assets de los ejemplos (plataformas y mazmorra): *pixel art* en PNG
 //! y efectos de sonido y música en WAV (síntesis tipo "chiptune").
 //!
 //! Así el repositorio no depende de recursos de terceros y los alumnos pueden
 //! ver cómo se construye una imagen píxel a píxel o un sonido muestra a muestra.
 //!
 //! ```text
-//! cargo run -p generar_assets            # escribe en examples/plataformas/assets
-//! cargo run -p generar_assets -- carpeta # o en otra carpeta
+//! cargo run -p generar_assets                          # los dos ejemplos
+//! cargo run -p generar_assets -- plataformas [carpeta] # solo examples/plataformas/assets
+//! cargo run -p generar_assets -- mazmorra [carpeta]    # solo examples/mazmorra
 //! ```
 
 use std::f32::consts::{PI, TAU};
@@ -14,16 +15,33 @@ use std::fs;
 use std::io;
 use std::path::{Path, PathBuf};
 
+mod mazmorra;
+
 fn main() -> io::Result<()> {
-    let out = std::env::args().nth(1).map_or_else(
-        || {
-            PathBuf::from(concat!(
-                env!("CARGO_MANIFEST_DIR"),
-                "/../../examples/plataformas/assets"
-            ))
-        },
-        PathBuf::from,
-    );
+    let examples = PathBuf::from(concat!(env!("CARGO_MANIFEST_DIR"), "/../../examples"));
+    let mut args = std::env::args().skip(1);
+    let which = args.next().unwrap_or_else(|| "todo".to_owned());
+    let dir = args.next().map(PathBuf::from);
+    match which.as_str() {
+        "plataformas" => plataformas(&dir.unwrap_or_else(|| examples.join("plataformas/assets"))),
+        "mazmorra" => generar_mazmorra(&dir.unwrap_or_else(|| examples.join("mazmorra"))),
+        "todo" => {
+            plataformas(&examples.join("plataformas/assets"))?;
+            generar_mazmorra(&examples.join("mazmorra"))
+        }
+        other => Err(io::Error::other(format!(
+            "ejemplo desconocido '{other}' (usa plataformas, mazmorra o todo)"
+        ))),
+    }
+}
+
+fn generar_mazmorra(out: &Path) -> io::Result<()> {
+    mazmorra::generar(out)?;
+    println!("assets de la mazmorra generados en {}", out.display());
+    Ok(())
+}
+
+fn plataformas(out: &Path) -> io::Result<()> {
     fs::create_dir_all(out.join("imagenes"))?;
     fs::create_dir_all(out.join("sonidos"))?;
 
