@@ -1,0 +1,44 @@
+[workspace]
+resolver = "3"
+members = ["crates/*", "examples/*"]
+
+[workspace.package]
+version = "0.1.0"
+edition = "2024"
+rust-version = "1.95"
+license = "MIT OR Apache-2.0"
+publish = false
+
+[workspace.dependencies]
+# Crates del propio motor
+motor = { path = "crates/motor" }
+motor_core = { path = "crates/motor_core" }
+motor_render = { path = "crates/motor_render" }
+motor_runtime = { path = "crates/motor_runtime" }
+
+# Dependencias externas (versiones fijadas en un único lugar)
+wgpu = "31.0.1"
+winit = "0.30.13"
+pollster = "1.0.3"
+log = "0.4.35"
+env_logger = "0.11.13"
+
+[workspace.lints.rust]
+unsafe_code = "deny"
+missing_docs = "warn"
+
+[workspace.lints.clippy]
+all = { level = "warn", priority = -1 }
+
+# En desarrollo: nuestro código compila rápido (opt-level 1) y las
+# dependencias (wgpu, winit...) se optimizan al máximo. Así el modo debug
+# sigue siendo fluido sin esperar compilaciones largas.
+[profile.dev]
+opt-level = 1
+
+[profile.dev.package."*"]
+opt-level = 3
+
+[profile.release]
+lto = "thin"
+codegen-units = 1

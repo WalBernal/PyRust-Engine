@@ -1,0 +1,355 @@
+//! Configuración de la aplicación y bucle principal.
+
+use std::fmt;
+use std::sync::Arc;
+use std::time::{Duration, Instant};
+
+use motor_core::{FixedTimestep, Time};
+use motor_render::{RenderError, Renderer};
+use winit::application::ApplicationHandler;
+use winit::dpi::LogicalSize;
+use winit::event::{ElementState, MouseScrollDelta, WindowEvent};
+use winit::event_loop::{ActiveEventLoop, ControlFlow, EventLoop};
+use winit::keyboard::PhysicalKey;
+use winit::window::{Window, WindowId};
+
+use crate::context::Context;
+use crate::game::Game;
+
+/// Píxeles de desplazamiento que equivalen a una "línea" de la rueda del ratón
+/// (los touchpads informan en píxeles; las ruedas, en líneas).
+const PIXELS_PER_SCROLL_LINE: f32 = 40.0;
+
+/// Configuración de la ventana y del bucle de juego.
+#[derive(Debug, Clone)]
+pub struct AppConfig {
+    /// Título de la ventana.
+    pub title: String,
+    /// Ancho inicial en píxeles lógicos.
+    pub width: u32,
+    /// Alto inicial en píxeles lógicos.
+    pub height: u32,
+    /// ¿La ventana se puede redimensionar?
+    pub resizable: bool,
+    /// Sincronización vertical (limitar FPS al monitor).
+    pub vsync: bool,
+    /// Pasos fijos por segundo para `fixed_update`.
+    pub fixed_hz: u32,
+    /// Mostrar FPS y ms por cuadro en el título de la ventana.
+    pub show_fps_in_title: bool,
+}
+
+impl Default for AppConfig {
+    fn default() -> Self {
+        Self {
+            title: "Motor".to_owned(),
+            width: 1280,
+            height: 720,
+            resizable: true,
+            vsync: true,
+            fixed_hz: 60,
+            show_fps_in_title: true,
+        }
+    }
+}
+
+impl AppConfig {
+    /// Configuración por defecto con el título indicado.
+    pub fn new(title: impl Into<String>) -> Self {
+        Self {
+            title: title.into(),
+            ..Self::default()
+        }
+    }
+
+    /// Tamaño inicial de la ventana.
+    pub fn with_size(mut self, width: u32, height: u32) -> Self {
+        self.width = width;
+        self.height = height;
+        self
+    }
+
+    /// Activa o desactiva vsync.
+    pub fn with_vsync(mut self, vsync: bool) -> Self {
+        self.vsync = vsync;
+        self
+    }
+
+    /// Pasos fijos por segundo (mínimo 1).
+    pub fn with_fixed_hz(mut self, hz: u32) -> Self {
+        self.fixed_hz = hz.max(1);
+        self
+    }
+}
+
+/// Errores que pueden detener el juego.
+#[derive(Debug)]
+pub enum RunError {
+    /// Fallo del sistema de ventanas / bucle de eventos.
+    EventLoop(winit::error::EventLoopError),
+    /// No se pudo crear la ventana.
+    Window(winit::error::OsError),
+    /// No se pudo iniciar la GPU.
+    Render(RenderError),
+}
+
+impl fmt::Display for RunError {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        match self {
+            Self::EventLoop(e) => write!(f, "error del bucle de eventos: {e}"),
+            Self::Window(e) => write!(f, "no se pudo crear la ventana: {e}"),
+            Self::Render(e) => write!(f, "{e}"),
+        }
+    }
+}
+
+impl std::error::Error for RunError {}
+
+impl From<winit::error::EventLoopError> for RunError {
+    fn from(e: winit::error::EventLoopError) -> Self {
+        Self::EventLoop(e)
+    }
+}
+
+impl From<winit::error::OsError> for RunError {
+    fn from(e: winit::error::OsError) -> Self {
+        Self::Window(e)
+    }
+}
+
+impl From<RenderError> for RunError {
+    fn from(e: RenderError) -> Self {
+        Self::Render(e)
+    }
+}
+
+/// Abre la ventana y ejecuta `game` hasta que se cierre.
+pub fn run<G: Game>(config: AppConfig, game: G) -> Result<(), RunError> {
+    motor_core::logging::init();
+    log::info!(
+        "Motor {} — iniciando «{}» (lógica a {} Hz, vsync {})",
+        env!("CARGO_PKG_VERSION"),
+        config.title,
+        config.fixed_hz,
+        if config.vsync { "sí" } else { "no" }
+    );
+
+    let event_loop = EventLoop::new()?;
+    // Poll: el bucle no espera eventos; dibuja continuamente, como un juego.
+    event_loop.set_control_flow(ControlFlow::Poll);
+
+    let mut app = App::new(config, game);
+    event_loop.run_app(&mut app)?;
+
+    match app.error.take() {
+        Some(e) => Err(e),
+        None => Ok(()),
+    }
+}
+
+/// Ventana y GPU: solo existen mientras la aplicación está activa.
+struct Running {
+    window: Arc<Window>,
+    renderer: Renderer,
+}
+
+struct App<G: Game> {
+    config: AppConfig,
+    game: G,
+    ctx: Context,
+    timestep: FixedTimestep,
+    running: Option<Running>,
+    last_frame: Option<Instant>,
+    started: bool,
+    shut_down: bool,
+    error: Option<RunError>,
+}
+
+impl<G: Game> App<G> {
+    fn new(config: AppConfig, game: G) -> Self {
+        let timestep = FixedTimestep::from_hz(config.fixed_hz.max(1));
+        let ctx = Context::new(
+            Time::new(timestep.step()),
+            config.title.clone(),
+            config.vsync,
+        );
+        Self {
+            config,
+            game,
+            ctx,
+            timestep,
+            running: None,
+            last_frame: None,
+            started: false,
+            shut_down: false,
+            error: None,
+        }
+    }
+
+    fn create_running(&self, event_loop: &ActiveEventLoop) -> Result<Running, RunError> {
+        let attributes = Window::default_attributes()
+            .with_title(self.config.title.clone())
+            .with_inner_size(LogicalSize::new(self.config.width, self.config.height))
+            .with_resizable(self.config.resizable);
+        let window = Arc::new(event_loop.create_window(attributes)?);
+        let renderer = pollster::block_on(Renderer::new(
+            event_loop.owned_display_handle(),
+            Arc::clone(&window),
+            self.config.vsync,
+        ))?;
+        Ok(Running { window, renderer })
+    }
+
+    /// Un cuadro completo: tiempo → pasos fijos → update → render → presentar.
+    fn frame(&mut self, event_loop: &ActiveEventLoop) {
+        if self.shut_down {
+            return;
+        }
+        let Some(running) = self.running.as_mut() else {
+            return;
+        };
+
+        // 1. Tiempo
+        let now = Instant::now();
+        let raw_delta = self
+            .last_frame
+            .map_or(Duration::ZERO, |last| now.duration_since(last));
+        self.last_frame = Some(now);
+        if self.ctx.fps.tick(raw_delta) && self.config.show_fps_in_title {
+            self.ctx.title_dirty = true;
+        }
+        self.ctx.time.advance(raw_delta);
+
+        // 2. Lógica
+        let steps = self.timestep.advance(self.ctx.time.delta());
+        for _ in 0..steps {
+            self.game.fixed_update(&mut self.ctx);
+        }
+        self.game.update(&mut self.ctx);
+        self.game.render(&mut self.ctx, self.timestep.alpha());
+
+        // 3. Aplicar lo que el juego pidió
+        if self.ctx.vsync_dirty {
+            self.ctx.vsync_dirty = false;
+            running.renderer.set_vsync(self.ctx.vsync);
+            log::info!(
+                "vsync {}",
+                if self.ctx.vsync {
+                    "activado"
+                } else {
+                    "desactivado"
+                }
+            );
+        }
+        if self.ctx.title_dirty {
+            self.ctx.title_dirty = false;
+            running
+                .window
+                .set_title(&window_title(&self.ctx, self.config.show_fps_in_title));
+        }
+
+        // 4. Dibujar
+        running.renderer.render_clear(self.ctx.clear_color);
+
+        // 5. Cerrar el cuadro
+        self.ctx.input.end_frame();
+        if self.ctx.exit_requested {
+            self.shutdown(event_loop);
+        }
+    }
+
+    fn shutdown(&mut self, event_loop: &ActiveEventLoop) {
+        if !self.shut_down {
+            self.shut_down = true;
+            self.game.shutdown(&mut self.ctx);
+            log::info!("cerrando tras {} cuadros", self.ctx.time.frame_count());
+        }
+        event_loop.exit();
+    }
+}
+
+fn window_title(ctx: &Context, show_fps: bool) -> String {
+    if show_fps {
+        format!(
+            "{} — {:.0} FPS ({:.2} ms)",
+            ctx.title(),
+            ctx.fps(),
+            ctx.frame_time_ms()
+        )
+    } else {
+        ctx.title().to_owned()
+    }
+}
+
+impl<G: Game> ApplicationHandler for App<G> {
+    fn resumed(&mut self, event_loop: &ActiveEventLoop) {
+        if self.running.is_some() {
+            return;
+        }
+        match self.create_running(event_loop) {
+            Ok(running) => {
+                let size = running.window.inner_size();
+                self.ctx.window_size = (size.width, size.height);
+                running.window.request_redraw();
+                self.running = Some(running);
+
+                if !self.started {
+                    self.started = true;
+                    self.game.start(&mut self.ctx);
+                }
+                self.last_frame = Some(Instant::now());
+            }
+            Err(e) => {
+                log::error!("{e}");
+                self.error = Some(e);
+                event_loop.exit();
+            }
+        }
+    }
+
+    fn window_event(&mut self, event_loop: &ActiveEventLoop, _id: WindowId, event: WindowEvent) {
+        match event {
+            WindowEvent::CloseRequested => self.shutdown(event_loop),
+            WindowEvent::Resized(size) => {
+                self.ctx.window_size = (size.width, size.height);
+                if let Some(running) = self.running.as_mut() {
+                    running.renderer.resize(size.width, size.height);
+                }
+            }
+            WindowEvent::RedrawRequested => self.frame(event_loop),
+            WindowEvent::KeyboardInput { event, .. } => {
+                if let PhysicalKey::Code(code) = event.physical_key {
+                    match event.state {
+                        ElementState::Pressed => self.ctx.input.press_key(code),
+                        ElementState::Released => self.ctx.input.release_key(code),
+                    }
+                }
+            }
+            WindowEvent::MouseInput { state, button, .. } => match state {
+                ElementState::Pressed => self.ctx.input.press_button(button),
+                ElementState::Released => self.ctx.input.release_button(button),
+            },
+            WindowEvent::CursorMoved { position, .. } => {
+                self.ctx
+                    .input
+                    .set_mouse_position(position.x as f32, position.y as f32);
+            }
+            WindowEvent::MouseWheel { delta, .. } => {
+                let lines = match delta {
+                    MouseScrollDelta::LineDelta(_, y) => y,
+                    MouseScrollDelta::PixelDelta(p) => p.y as f32 / PIXELS_PER_SCROLL_LINE,
+                };
+                self.ctx.input.add_scroll(lines);
+            }
+            WindowEvent::Focused(false) => self.ctx.input.release_all(),
+            _ => {}
+        }
+    }
+
+    fn about_to_wait(&mut self, _event_loop: &ActiveEventLoop) {
+        // Pedimos el siguiente cuadro en cuanto se procesan los eventos pendientes.
+        if let Some(running) = &self.running {
+            running.window.request_redraw();
+        }
+    }
+}

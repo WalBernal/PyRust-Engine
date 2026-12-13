@@ -1,0 +1,15 @@
+[package]
+name = "motor_core"
+description = "Tipos base de Motor: tiempo, color y logging."
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+publish.workspace = true
+
+[dependencies]
+log.workspace = true
+env_logger.workspace = true
+
+[lints]
+workspace = true

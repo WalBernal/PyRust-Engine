@@ -1,0 +1,17 @@
+[package]
+name = "motor_render"
+description = "Renderizado de Motor sobre wgpu (Vulkan, DirectX 12, Metal, WebGPU)."
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+publish.workspace = true
+
+[dependencies]
+motor_core.workspace = true
+wgpu.workspace = true
+winit.workspace = true
+log.workspace = true
+
+[lints]
+workspace = true

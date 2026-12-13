@@ -1,0 +1,14 @@
+[package]
+name = "hola_ventana"
+description = "Etapa 0: ventana, game loop con paso fijo, input y FPS."
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+publish.workspace = true
+
+[dependencies]
+motor.workspace = true
+
+[lints]
+workspace = true
