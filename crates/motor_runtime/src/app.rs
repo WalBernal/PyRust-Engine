@@ -1,11 +1,12 @@
 //! Configuración de la aplicación y bucle principal.
 
 use std::fmt;
+use std::path::PathBuf;
 use std::sync::Arc;
 use std::time::{Duration, Instant};
 
 use motor_core::{FixedTimestep, Time};
-use motor_render::{RenderError, Renderer};
+use motor_render::{Camera2D, RenderError, Renderer};
 use winit::application::ApplicationHandler;
 use winit::dpi::LogicalSize;
 use winit::event::{ElementState, MouseScrollDelta, WindowEvent};
@@ -19,6 +20,12 @@ use crate::game::Game;
 /// Píxeles de desplazamiento que equivalen a una "línea" de la rueda del ratón
 /// (los touchpads informan en píxeles; las ruedas, en líneas).
 const PIXELS_PER_SCROLL_LINE: f32 = 40.0;
+
+/// Variable de entorno: si existe, se guarda una captura en esa ruta y el juego se cierra.
+/// Útil para pruebas automáticas y para documentación.
+pub const SCREENSHOT_ENV: &str = "MOTOR_SCREENSHOT";
+/// Variable de entorno: cuadro en el que se hace la captura (por defecto 60).
+pub const SCREENSHOT_FRAME_ENV: &str = "MOTOR_SCREENSHOT_FRAME";
 
 /// Configuración de la ventana y del bucle de juego.
 #[derive(Debug, Clone)]
@@ -37,6 +44,8 @@ pub struct AppConfig {
     pub fixed_hz: u32,
     /// Mostrar FPS y ms por cuadro en el título de la ventana.
     pub show_fps_in_title: bool,
+    /// Cámara inicial.
+    pub camera: Camera2D,
 }
 
 impl Default for AppConfig {
@@ -49,6 +58,7 @@ impl Default for AppConfig {
             vsync: true,
             fixed_hz: 60,
             show_fps_in_title: true,
+            camera: Camera2D::default(),
         }
     }
 }
@@ -78,6 +88,12 @@ impl AppConfig {
     /// Pasos fijos por segundo (mínimo 1).
     pub fn with_fixed_hz(mut self, hz: u32) -> Self {
         self.fixed_hz = hz.max(1);
+        self
+    }
+
+    /// Cámara inicial (por ejemplo `Camera2D::fit(800.0, 600.0)` para una resolución virtual).
+    pub fn with_camera(mut self, camera: Camera2D) -> Self {
+        self.camera = camera;
         self
     }
 }
@@ -147,10 +163,25 @@ pub fn run<G: Game>(config: AppConfig, game: G) -> Result<(), RunError> {
     }
 }
 
-/// Ventana y GPU: solo existen mientras la aplicación está activa.
-struct Running {
-    window: Arc<Window>,
-    renderer: Renderer,
+/// Captura automática pedida con [`SCREENSHOT_ENV`].
+struct AutoScreenshot {
+    path: PathBuf,
+    frame: u64,
+}
+
+impl AutoScreenshot {
+    fn from_env() -> Option<Self> {
+        let path = PathBuf::from(std::env::var_os(SCREENSHOT_ENV)?);
+        let frame = std::env::var(SCREENSHOT_FRAME_ENV)
+            .ok()
+            .and_then(|v| v.parse().ok())
+            .unwrap_or(60);
+        log::info!(
+            "captura automática en el cuadro {frame}: {}",
+            path.display()
+        );
+        Some(Self { path, frame })
+    }
 }
 
 struct App<G: Game> {
@@ -158,10 +189,11 @@ struct App<G: Game> {
     game: G,
     ctx: Context,
     timestep: FixedTimestep,
-    running: Option<Running>,
+    window: Option<Arc<Window>>,
     last_frame: Option<Instant>,
     started: bool,
     shut_down: bool,
+    auto_screenshot: Option<AutoScreenshot>,
     error: Option<RunError>,
 }
 
@@ -172,21 +204,26 @@ impl<G: Game> App<G> {
             Time::new(timestep.step()),
             config.title.clone(),
             config.vsync,
+            config.camera,
         );
         Self {
             config,
             game,
             ctx,
             timestep,
-            running: None,
+            window: None,
             last_frame: None,
             started: false,
             shut_down: false,
+            auto_screenshot: AutoScreenshot::from_env(),
             error: None,
         }
     }
 
-    fn create_running(&self, event_loop: &ActiveEventLoop) -> Result<Running, RunError> {
+    fn create_window(
+        &self,
+        event_loop: &ActiveEventLoop,
+    ) -> Result<(Arc<Window>, Renderer), RunError> {
         let attributes = Window::default_attributes()
             .with_title(self.config.title.clone())
             .with_inner_size(LogicalSize::new(self.config.width, self.config.height))
@@ -197,7 +234,7 @@ impl<G: Game> App<G> {
             Arc::clone(&window),
             self.config.vsync,
         ))?;
-        Ok(Running { window, renderer })
+        Ok((window, renderer))
     }
 
     /// Un cuadro completo: tiempo → pasos fijos → update → render → presentar.
@@ -205,7 +242,7 @@ impl<G: Game> App<G> {
         if self.shut_down {
             return;
         }
-        let Some(running) = self.running.as_mut() else {
+        let Some(window) = self.window.clone() else {
             return;
         };
 
@@ -229,30 +266,39 @@ impl<G: Game> App<G> {
         self.game.render(&mut self.ctx, self.timestep.alpha());
 
         // 3. Aplicar lo que el juego pidió
-        if self.ctx.vsync_dirty {
-            self.ctx.vsync_dirty = false;
-            running.renderer.set_vsync(self.ctx.vsync);
-            log::info!(
-                "vsync {}",
-                if self.ctx.vsync {
-                    "activado"
-                } else {
-                    "desactivado"
-                }
-            );
-        }
         if self.ctx.title_dirty {
             self.ctx.title_dirty = false;
-            running
-                .window
-                .set_title(&window_title(&self.ctx, self.config.show_fps_in_title));
+            window.set_title(&window_title(&self.ctx, self.config.show_fps_in_title));
         }
+        let capture_now = self
+            .auto_screenshot
+            .as_ref()
+            .is_some_and(|s| self.ctx.time.frame_count() >= s.frame);
 
         // 4. Dibujar
-        running.renderer.render_clear(self.ctx.clear_color);
+        let ctx = &mut self.ctx;
+        if let Some(renderer) = ctx.renderer.as_mut() {
+            if ctx.vsync_dirty {
+                ctx.vsync_dirty = false;
+                renderer.set_vsync(ctx.vsync);
+                log::info!(
+                    "vsync {}",
+                    if ctx.vsync { "activado" } else { "desactivado" }
+                );
+            }
+            if capture_now && let Some(shot) = &self.auto_screenshot {
+                renderer.request_screenshot(shot.path.clone());
+            }
+            renderer.render(&ctx.draw, &ctx.camera, ctx.clear_color);
+            ctx.last_stats = renderer.stats();
+        }
 
         // 5. Cerrar el cuadro
+        self.ctx.draw.clear();
         self.ctx.input.end_frame();
+        if capture_now {
+            self.ctx.exit();
+        }
         if self.ctx.exit_requested {
             self.shutdown(event_loop);
         }
@@ -283,15 +329,16 @@ fn window_title(ctx: &Context, show_fps: bool) -> String {
 
 impl<G: Game> ApplicationHandler for App<G> {
     fn resumed(&mut self, event_loop: &ActiveEventLoop) {
-        if self.running.is_some() {
+        if self.window.is_some() {
             return;
         }
-        match self.create_running(event_loop) {
-            Ok(running) => {
-                let size = running.window.inner_size();
+        match self.create_window(event_loop) {
+            Ok((window, renderer)) => {
+                let size = window.inner_size();
                 self.ctx.window_size = (size.width, size.height);
-                running.window.request_redraw();
-                self.running = Some(running);
+                self.ctx.renderer = Some(renderer);
+                window.request_redraw();
+                self.window = Some(window);
 
                 if !self.started {
                     self.started = true;
@@ -312,8 +359,8 @@ impl<G: Game> ApplicationHandler for App<G> {
             WindowEvent::CloseRequested => self.shutdown(event_loop),
             WindowEvent::Resized(size) => {
                 self.ctx.window_size = (size.width, size.height);
-                if let Some(running) = self.running.as_mut() {
-                    running.renderer.resize(size.width, size.height);
+                if let Some(renderer) = self.ctx.renderer.as_mut() {
+                    renderer.resize(size.width, size.height);
                 }
             }
             WindowEvent::RedrawRequested => self.frame(event_loop),
@@ -348,8 +395,8 @@ impl<G: Game> ApplicationHandler for App<G> {
 
     fn about_to_wait(&mut self, _event_loop: &ActiveEventLoop) {
         // Pedimos el siguiente cuadro en cuanto se procesan los eventos pendientes.
-        if let Some(running) = &self.running {
-            running.window.request_redraw();
+        if let Some(window) = &self.window {
+            window.request_redraw();
         }
     }
 }

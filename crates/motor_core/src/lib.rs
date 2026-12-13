@@ -6,9 +6,11 @@
 
 pub mod color;
 pub mod logging;
+pub mod math;
 pub mod time;
 
 pub use color::Color;
+pub use math::{Rect, Vec2, vec2};
 pub use time::{FixedTimestep, FpsCounter, MAX_FRAME_DELTA, Time};
 
 /// Reexportamos `log` para que los juegos usen `log::info!` sin añadir dependencias.

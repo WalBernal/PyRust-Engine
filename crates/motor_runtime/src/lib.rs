@@ -6,7 +6,7 @@ mod context;
 mod game;
 pub mod input;
 
-pub use app::{AppConfig, RunError, run};
+pub use app::{AppConfig, RunError, SCREENSHOT_ENV, SCREENSHOT_FRAME_ENV, run};
 pub use context::Context;
 pub use game::Game;
 pub use input::{Input, KeyCode, MouseButton};

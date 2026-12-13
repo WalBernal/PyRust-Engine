@@ -83,7 +83,7 @@ motor/
 | ECS | Propio (didáctico) o `hecs` / `bevy_ecs` | Ver decisión D2 |
 | Física | `rapier2d` / `rapier3d` | Madura, determinista opcional |
 | Audio | `kira` | Pensada para juegos (mezcla, tweens) |
-| Texto | `cosmic-text` / `glyphon` | Unicode completo (acentos, ñ) |
+| Texto | `fontdue` + atlas propio | Rasterizado rápido; los glifos se agrupan con los sprites. `glyphon` se descartó porque va una versión de wgpu por detrás |
 | Gamepad | `gilrs` | Multiplataforma |
 | Serialización | `serde` + RON/JSON | Legible y versionable |
 | Python | `PyO3` | Bindings maduros, buen soporte de tipos |
@@ -181,15 +181,16 @@ Uso docente: modo en que la IA **explica y da pistas** en vez de escribir la sol
 
 Estimaciones para **una persona a tiempo parcial (~10–15 h/semana)**. Con apoyo de IA se pueden acortar, pero el diseño y la depuración siguen siendo el cuello de botella.
 
-### Etapa 0 — Fundaciones (2–3 semanas)
+### Etapa 0 — Fundaciones (2–3 semanas) ✅ completada
 - Workspace de Cargo, CI (GitHub Actions: build + clippy + tests), formato y lints.
 - Ventana con `winit`, game loop con **timestep fijo** + render interpolado, input de teclado/ratón, logging.
 - **Hito:** ventana que limpia la pantalla a un color y muestra FPS.
 
-### Etapa 1 — Render 2D (1–2 meses)
+### Etapa 1 — Render 2D (1–2 meses) ✅ completada
 - `wgpu`: texturas, **sprite batching**, cámaras 2D, capas/orden Z, atlas, animación por frames.
-- Texto con `glyphon`, debug draw (líneas, cajas).
+- Texto con `fontdue` y atlas propio, debug draw (líneas, cajas).
 - **Hito:** *Pong* y *Breakout* escritos en Rust puro.
+- **Resultado:** Pong y Breakout se dibujan en 2 llamadas a la GPU; 50 000 sprites animados a ~600 FPS (meta: 60 FPS). Se añadieron capturas de pantalla (`MOTOR_SCREENSHOT`), base del futuro `screenshot` del servidor MCP.
 
 ### Etapa 2 — Núcleo del runtime (1–2 meses)
 - ECS (`hecs`), jerarquía padre-hijo, transformaciones.

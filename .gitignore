@@ -1,4 +1,6 @@
 /target
+# Capturas hechas con F12 en los ejemplos
+capturas/
 **/*.rs.bk
 *.pdb
 .vscode/*
