@@ -11,6 +11,10 @@ publish.workspace = true
 motor_core.workspace = true
 motor_render.workspace = true
 motor_runtime.workspace = true
+motor_scene.workspace = true
+motor_audio.workspace = true
+serde.workspace = true
+serde_json.workspace = true
 
 [lints]
 workspace = true

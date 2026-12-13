@@ -99,7 +99,7 @@ motor/
 | D2 | ECS propio o librería | Propio / `hecs` / `bevy_ecs` | Empezar con **`hecs`**; escribir un ECS propio como módulo didáctico en paralelo y reemplazar si vale la pena. |
 | D3 | Lenguaje de scripting | Python / Lua / Rhai / WASM | **Python** por la docencia. Costo: exportar a Web es difícil y las llamadas Python↔Rust son caras (ver §6.3). |
 | D4 | ¿Para qué C? | Núcleo / solo ABI | **Solo ABI** para plugins y bindings. Mantener el núcleo en un solo lenguaje reduce mucho la complejidad. |
-| D5 | Formato de escenas | RON / JSON | **JSON** si se prioriza IA y herramientas externas; RON si se prioriza legibilidad en Rust. |
+| D5 | Formato de escenas | RON / JSON | ✅ **JSON** (decidido en la Etapa 2): lo entienden la IA, los editores y cualquier lenguaje; claves en español. |
 | D6 | Editor de código | Propio / VS Code | **VS Code** (y forks: Antigravity, Cursor) vía extensión; el editor propio solo para escenas. |
 
 ## 6. Scripting en Python
@@ -192,11 +192,12 @@ Estimaciones para **una persona a tiempo parcial (~10–15 h/semana)**. Con apoy
 - **Hito:** *Pong* y *Breakout* escritos en Rust puro.
 - **Resultado:** Pong y Breakout se dibujan en 2 llamadas a la GPU; 50 000 sprites animados a ~600 FPS (meta: 60 FPS). Se añadieron capturas de pantalla (`MOTOR_SCREENSHOT`), base del futuro `screenshot` del servidor MCP.
 
-### Etapa 2 — Núcleo del runtime (1–2 meses)
+### Etapa 2 — Núcleo del runtime (1–2 meses) ✅ completada
 - ECS (`hecs`), jerarquía padre-hijo, transformaciones.
 - Assets con handles y **hot reload** de imágenes/sonidos.
 - Escenas y prefabs serializados, física 2D (`rapier2d`), audio (`kira`), tilemaps (importar Tiled/LDtk).
 - **Hito:** juego de plataformas con 2–3 niveles cargados desde archivos.
+- **Resultado:** `examples/plataformas` con 3 niveles, enemigos, monedas, pinchos, audio y parallax, todo descrito en JSON (decisión D5: JSON). La recarga en caliente cubre imágenes, sonidos, prefabs y niveles. Los tilemaps se escriben como texto con leyenda; la importación de Tiled/LDtk queda pendiente para cuando exista el editor (Etapa 4). Los assets del ejemplo se generan por código (`tools/generar_assets`).
 
 ### Etapa 3 — Scripting en Python (1–2 meses)
 - Bindings PyO3, clase `Script`, eventos (`on_start`, `on_update`, `on_collision`…).

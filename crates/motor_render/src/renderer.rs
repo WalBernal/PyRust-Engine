@@ -510,6 +510,41 @@ impl Renderer {
         Ok(id)
     }
 
+    /// Sustituye el contenido de una textura existente (el `TextureId` sigue
+    /// siendo válido). Se usa para la recarga en caliente: todo lo que dibuja
+    /// con ese identificador pasa a verse con la imagen nueva.
+    pub fn replace_texture(
+        &mut self,
+        id: TextureId,
+        width: u32,
+        height: u32,
+        rgba: &[u8],
+        filter: TextureFilter,
+    ) -> Result<(), TextureError> {
+        if id == BUILTIN || id.0 as usize >= self.textures.len() {
+            return Err(TextureError::InvalidData(format!(
+                "la textura {} no existe o no se puede reemplazar",
+                id.0
+            )));
+        }
+        let max = self.device.limits().max_texture_dimension_2d;
+        if width == 0 || height == 0 || width > max || height > max {
+            return Err(TextureError::InvalidData(format!(
+                "tamaño {width}×{height} fuera de rango (1..={max})"
+            )));
+        }
+        if rgba.len() != width as usize * height as usize * 4 {
+            return Err(TextureError::InvalidData(format!(
+                "se esperaban {} bytes y hay {}",
+                width as usize * height as usize * 4,
+                rgba.len()
+            )));
+        }
+        self.textures[id.0 as usize] =
+            self.build_texture(width, height, Some(rgba), filter, "motor_texture");
+        Ok(())
+    }
+
     /// Tamaño en píxeles de una textura.
     pub fn texture_size(&self, id: TextureId) -> Option<(u32, u32)> {
         self.textures.get(id.0 as usize).map(|t| t.size)
@@ -930,6 +965,19 @@ impl Renderer {
         filter: TextureFilter,
         label: &str,
     ) -> TextureId {
+        let texture = self.build_texture(width, height, rgba, filter, label);
+        self.textures.push(texture);
+        TextureId((self.textures.len() - 1) as u32)
+    }
+
+    fn build_texture(
+        &self,
+        width: u32,
+        height: u32,
+        rgba: Option<&[u8]>,
+        filter: TextureFilter,
+        label: &str,
+    ) -> GpuTexture {
         let size = wgpu::Extent3d {
             width,
             height,
@@ -977,12 +1025,11 @@ impl Renderer {
                 },
             ],
         });
-        self.textures.push(GpuTexture {
+        GpuTexture {
             texture,
             bind_group,
             size: (width, height),
-        });
-        TextureId((self.textures.len() - 1) as u32)
+        }
     }
 }
 

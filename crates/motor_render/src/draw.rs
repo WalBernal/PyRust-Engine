@@ -25,6 +25,20 @@ use motor_core::math::{Vec2, vec2};
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, PartialOrd, Ord)]
 pub struct TextureId(pub(crate) u32);
 
+impl TextureId {
+    /// Crea un identificador a partir de su número (para serializar o para
+    /// enlazar con otros lenguajes). Un número que no corresponde a ninguna
+    /// textura simplemente no se dibuja.
+    pub const fn from_raw(raw: u32) -> Self {
+        Self(raw)
+    }
+
+    /// Número interno del identificador.
+    pub const fn raw(self) -> u32 {
+        self.0
+    }
+}
+
 /// Identificador de una fuente tipográfica.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 pub struct FontId(pub(crate) u32);

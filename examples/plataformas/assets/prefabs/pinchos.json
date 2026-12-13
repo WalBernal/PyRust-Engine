@@ -1,0 +1,7 @@
+{
+  "componentes": {
+    "sprite": { "imagen": "imagenes/pinchos.png", "capa": 4 },
+    "colisionador": { "forma": "caja", "tamano": [14, 7], "desplazamiento": [0, -4], "sensor": true },
+    "etiquetas": ["peligro"]
+  }
+}

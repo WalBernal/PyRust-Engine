@@ -12,6 +12,11 @@ motor_core.workspace = true
 motor_render.workspace = true
 winit.workspace = true
 pollster.workspace = true
+motor_scene.workspace = true
+motor_audio.workspace = true
+image.workspace = true
+notify.workspace = true
+serde_json.workspace = true
 log.workspace = true
 
 [lints]

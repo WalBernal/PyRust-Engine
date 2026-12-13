@@ -1,0 +1,10 @@
+{
+  "componentes": {
+    "sprite": { "imagen": "imagenes/babosa.png", "cuadro": [16, 16], "capa": 6 },
+    "animador": { "animaciones": { "arrastrarse": { "desde": 0, "cuadros": 2, "fps": 4 } } },
+    "colisionador": { "forma": "caja", "tamano": [12, 10], "desplazamiento": [0, -3], "sensor": true },
+    "personaje": {},
+    "patrulla": { "velocidad": 28 },
+    "etiquetas": ["enemigo"]
+  }
+}

@@ -52,6 +52,27 @@ impl Color {
         )
     }
 
+    /// Lee un color sRGB escrito como en CSS: `"#rrggbb"` o `"#rrggbbaa"`.
+    ///
+    /// ```
+    /// # use motor_core::Color;
+    /// assert_eq!(Color::from_hex("#ffffff"), Some(Color::WHITE));
+    /// assert_eq!(Color::from_hex("rojo"), None);
+    /// ```
+    pub fn from_hex(text: &str) -> Option<Self> {
+        let hex = text.strip_prefix('#')?;
+        if !hex.is_ascii() || (hex.len() != 6 && hex.len() != 8) {
+            return None;
+        }
+        let byte = |i: usize| u8::from_str_radix(&hex[i..i + 2], 16).ok();
+        let color = Self::srgb_u8(byte(0)?, byte(2)?, byte(4)?);
+        Some(if hex.len() == 8 {
+            color.with_alpha(f32::from(byte(6)?) / 255.0)
+        } else {
+            color
+        })
+    }
+
     /// Crea un color a partir de tono (grados, 0..360), saturación y brillo (0..1).
     pub fn hsv(hue_degrees: f32, saturation: f32, value: f32) -> Self {
         let h = hue_degrees.rem_euclid(360.0) / 60.0;

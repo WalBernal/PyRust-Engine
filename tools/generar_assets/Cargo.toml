@@ -1,0 +1,14 @@
+[package]
+name = "generar_assets"
+description = "Genera por código los gráficos (PNG) y sonidos (WAV) del ejemplo de plataformas."
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+publish.workspace = true
+
+[dependencies]
+image.workspace = true
+
+[lints]
+workspace = true

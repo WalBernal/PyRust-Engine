@@ -1,0 +1,17 @@
+{
+  "nombre": "meta",
+  "componentes": {
+    "colisionador": { "forma": "caja", "tamano": [10, 32], "desplazamiento": [0, 8], "sensor": true },
+    "etiquetas": ["meta"]
+  },
+  "hijos": [
+    {
+      "nombre": "bandera",
+      "posicion": [0, 8],
+      "componentes": {
+        "sprite": { "imagen": "imagenes/bandera.png", "cuadro": [16, 32], "capa": 3 },
+        "animador": { "animaciones": { "ondear": { "desde": 0, "cuadros": 4, "fps": 6 } } }
+      }
+    }
+  ]
+}

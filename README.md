@@ -5,11 +5,26 @@ Núcleo en **Rust**, renderizado con **wgpu** (Vulkan / DirectX 12 / Metal / Web
 
 Diseño y roadmap completos: [docs/documento-de-diseno.md](docs/documento-de-diseno.md).
 
+| Plataformas (Etapa 2) | Nivel 3: «La noche» |
+|---|---|
+| ![Plataformas](docs/img/plataformas.png) | ![Plataformas de noche](docs/img/plataformas_noche.png) |
+
 | Pong | Breakout | 50 000 sprites a ~600 FPS |
 |---|---|---|
 | ![Pong](docs/img/pong.png) | ![Breakout](docs/img/breakout.png) | ![Sprites](docs/img/sprites.jpg) |
 
 ## Estado
+
+### Etapa 2 — Núcleo del runtime ✅
+
+- **ECS** con [`hecs`](https://docs.rs/hecs): `ctx.world` guarda las entidades y sus componentes (`Transform`, `SpriteRenderer`, `SpriteAnimator`, `Collider`, `Tags`...). El motor anima y dibuja los sprites solo.
+- **Jerarquía padre-hijo** (`Parent`) con transformaciones locales/globales e **interpolación** automática entre pasos fijos.
+- **Física 2D** con [`rapier2d`](https://rapier.rs): cuerpos dinámicos, fijos y cinemáticos, **controlador de personaje** (suelo, paredes, techo), **sensores** (`ctx.physics.overlapping`), rayos y colisiones de tilemap fusionadas en pocos rectángulos.
+- **Escenas y prefabs en JSON**: niveles dibujados con caracteres (`"####..o..^^"`) y una leyenda, prefabs reutilizables con herencia y overrides, y **componentes propios** del juego (`ctx.components.register::<Patrulla>("patrulla")`). Los errores dicen qué falla y dónde (fila, columna, componente).
+- **Assets con caché y recarga en caliente** (`notify`): guarda una imagen, un sonido, un prefab o un nivel con el juego abierto y el cambio aparece al instante.
+- **Audio** con [`kira`](https://docs.rs/kira): efectos con volumen y tono, música en bucle; si no hay tarjeta de sonido, el juego sigue en silencio.
+- **Tilemaps** con recorte a lo visible.
+- **Generador de assets** (`tools/generar_assets`): todo el *pixel art* y los sonidos del ejemplo están hechos con código, sin recursos de terceros.
 
 ### Etapa 1 — Render 2D ✅
 
@@ -38,14 +53,24 @@ Diseño y roadmap completos: [docs/documento-de-diseno.md](docs/documento-de-dis
 |---|---|---|
 | Rust (stable, ≥ 1.95) | `winget install Rustlang.Rustup` | <https://rustup.rs> |
 | Compilador de C++ / enlazador | Visual Studio Build Tools con «Desarrollo para el escritorio con C++» | `build-essential` |
+| Audio | — | `libasound2-dev` y `pkg-config` |
 
 ## Ejemplos
 
 ```powershell
+cargo run -p plataformas                # ←/→ y Espacio, R reinicia, M música
 cargo run -p pong                       # W/S, 2 = dos jugadores, P = pausa
 cargo run -p breakout                   # ratón o A/D, Espacio lanza, F3 depuración, M demo
 cargo run -p sprites --release          # ↑/↓ cambia la cantidad, V vsync
 cargo run -p hola_ventana               # Etapa 0
+```
+
+En el juego de plataformas, `PLATAFORMAS_NIVEL=2` empieza en otro nivel y `PLATAFORMAS_DEMO=1` hace que juegue solo. Prueba la recarga en caliente: abre `examples/plataformas/assets/niveles/nivel1.json` con el juego en marcha, añade unas monedas (`o`) y guarda.
+
+Los gráficos y sonidos se pueden regenerar (o modificar y regenerar) con:
+
+```powershell
+cargo run -p generar_assets
 ```
 
 Pruebas y calidad:
@@ -99,6 +124,52 @@ fn main() -> Result<(), RunError> {
 }
 ```
 
+## Niveles en JSON
+
+Un nivel es un archivo como este (`assets/niveles/mi_nivel.json`):
+
+```json
+{
+  "nombre": "Mi nivel",
+  "fondo": "#7ec8ff",
+  "tilemap": {
+    "imagen": "imagenes/tiles.png",
+    "tile": [16, 16],
+    "leyenda": {
+      "#": { "tile": 0, "solido": true },
+      "o": { "prefab": "moneda" },
+      "P": { "prefab": "jugador" }
+    },
+    "filas": [
+      "..........",
+      ".P...o.o..",
+      "##########"
+    ]
+  },
+  "entidades": [
+    { "prefab": "babosa", "posicion": [120, 24] }
+  ],
+  "propiedades": { "siguiente": "niveles/nivel2.json" }
+}
+```
+
+Y un prefab (`assets/prefabs/moneda.json`) describe una entidad con sus componentes:
+
+```json
+{
+  "componentes": {
+    "sprite": { "imagen": "imagenes/moneda.png", "cuadro": [12, 12] },
+    "animador": { "animaciones": { "girar": { "desde": 0, "cuadros": 6, "fps": 10 } } },
+    "colisionador": { "forma": "circulo", "radio": 5, "sensor": true },
+    "etiquetas": ["moneda"]
+  }
+}
+```
+
+En el código: `let escena = ctx.load_scene("niveles/mi_nivel.json")?;` y `escena.get("jugador")` para encontrar entidades por nombre.
+
+Componentes del motor: `sprite`, `animador`, `colisionador` (`caja`, `circulo`, `capsula`; `sensor`), `cuerpo` (`dinamico`, `fijo`, `cinematico`), `personaje` y `etiquetas`. Un prefab puede basarse en otro (`"prefab": "moneda"`) y cambiar solo algunos campos, y tener `hijos`.
+
 ## Estructura
 
 ```
@@ -106,16 +177,21 @@ crates/
   motor/          fachada: `use motor::prelude::*`
   motor_core/     tiempo, paso fijo, FPS, color, Vec2/Rect, logging (sin GPU: 100 % testeable)
   motor_render/   wgpu: cámara, lista de dibujo, batching, texturas, texto, hojas de sprites, capturas
-  motor_runtime/  ventana, bucle de juego, input, `Context` y trait `Game`
+  motor_scene/    ECS (hecs), transformaciones y jerarquía, física (rapier2d), tilemaps, escenas y prefabs JSON
+  motor_audio/    sonido y música (kira)
+  motor_runtime/  ventana, bucle de juego, input, assets con recarga en caliente, `Context` y trait `Game`
 examples/
   hola_ventana/   Etapa 0
   pong/           Etapa 1: formas, texto, resolución virtual
   breakout/       Etapa 1: colisiones, partículas, capas, depuración visual
   sprites/        Etapa 1: texturas, animación y prueba de rendimiento
+  plataformas/    Etapa 2: 3 niveles JSON, física, enemigos, audio, parallax, recarga en caliente
+tools/
+  generar_assets/ pixel art (PNG) y sonidos (WAV) del ejemplo, generados por código
 docs/
   documento-de-diseno.md
 ```
 
-## Siguiente: Etapa 2 — Núcleo del runtime
+## Siguiente: Etapa 3 — Scripting en Python
 
-ECS, jerarquía de transformaciones, assets con recarga en caliente, escenas serializadas, física 2D (`rapier2d`), audio (`kira`) y tilemaps. Hito: un juego de plataformas con varios niveles cargados desde archivos.
+Lógica de juego en Python (PyO3) con recarga en caliente de scripts y una API sencilla pensada para alumnos.

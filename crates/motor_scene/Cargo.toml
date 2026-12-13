@@ -1,0 +1,20 @@
+[package]
+name = "motor_scene"
+description = "Mundo de Motor: ECS, transformaciones, física 2D, escenas/prefabs en JSON y tilemaps."
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+publish.workspace = true
+
+[dependencies]
+motor_core.workspace = true
+motor_render.workspace = true
+hecs.workspace = true
+rapier2d.workspace = true
+serde.workspace = true
+serde_json.workspace = true
+log.workspace = true
+
+[lints]
+workspace = true

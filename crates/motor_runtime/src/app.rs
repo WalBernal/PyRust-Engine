@@ -5,8 +5,10 @@ use std::path::PathBuf;
 use std::sync::Arc;
 use std::time::{Duration, Instant};
 
+use motor_audio::Audio;
 use motor_core::{FixedTimestep, Time};
-use motor_render::{Camera2D, RenderError, Renderer};
+use motor_render::{Camera2D, RenderError, Renderer, Space};
+use motor_scene::systems;
 use winit::application::ApplicationHandler;
 use winit::dpi::LogicalSize;
 use winit::event::{ElementState, MouseScrollDelta, WindowEvent};
@@ -14,6 +16,7 @@ use winit::event_loop::{ActiveEventLoop, ControlFlow, EventLoop};
 use winit::keyboard::PhysicalKey;
 use winit::window::{Window, WindowId};
 
+use crate::assets::Assets;
 use crate::context::Context;
 use crate::game::Game;
 
@@ -46,6 +49,12 @@ pub struct AppConfig {
     pub show_fps_in_title: bool,
     /// Cámara inicial.
     pub camera: Camera2D,
+    /// Carpeta de assets (imágenes, sonidos, escenas, prefabs).
+    pub assets_dir: PathBuf,
+    /// Recargar los assets al guardarlos (por defecto, solo en modo depuración).
+    pub hot_reload: bool,
+    /// Abrir el dispositivo de audio.
+    pub audio: bool,
 }
 
 impl Default for AppConfig {
@@ -59,6 +68,9 @@ impl Default for AppConfig {
             fixed_hz: 60,
             show_fps_in_title: true,
             camera: Camera2D::default(),
+            assets_dir: PathBuf::from("assets"),
+            hot_reload: cfg!(debug_assertions),
+            audio: true,
         }
     }
 }
@@ -94,6 +106,26 @@ impl AppConfig {
     /// Cámara inicial (por ejemplo `Camera2D::fit(800.0, 600.0)` para una resolución virtual).
     pub fn with_camera(mut self, camera: Camera2D) -> Self {
         self.camera = camera;
+        self
+    }
+
+    /// Carpeta de assets. Para que funcione se ejecute desde donde se ejecute,
+    /// usa la carpeta del proyecto:
+    /// `.with_assets(concat!(env!("CARGO_MANIFEST_DIR"), "/assets"))`.
+    pub fn with_assets(mut self, dir: impl Into<PathBuf>) -> Self {
+        self.assets_dir = dir.into();
+        self
+    }
+
+    /// Activa o desactiva la recarga en caliente.
+    pub fn with_hot_reload(mut self, on: bool) -> Self {
+        self.hot_reload = on;
+        self
+    }
+
+    /// Activa o desactiva el audio.
+    pub fn with_audio(mut self, on: bool) -> Self {
+        self.audio = on;
         self
     }
 }
@@ -200,11 +232,18 @@ struct App<G: Game> {
 impl<G: Game> App<G> {
     fn new(config: AppConfig, game: G) -> Self {
         let timestep = FixedTimestep::from_hz(config.fixed_hz.max(1));
+        let audio = if config.audio {
+            Audio::new()
+        } else {
+            Audio::silent()
+        };
         let ctx = Context::new(
             Time::new(timestep.step()),
             config.title.clone(),
             config.vsync,
             config.camera,
+            Assets::new(&config.assets_dir, config.hot_reload),
+            audio,
         );
         Self {
             config,
@@ -257,13 +296,38 @@ impl<G: Game> App<G> {
         }
         self.ctx.time.advance(raw_delta);
 
-        // 2. Lógica
-        let steps = self.timestep.advance(self.ctx.time.delta());
-        for _ in 0..steps {
-            self.game.fixed_update(&mut self.ctx);
+        // 2. Assets cambiados en disco
+        {
+            let ctx = &mut self.ctx;
+            ctx.assets.poll(ctx.renderer.as_mut(), &mut ctx.audio);
         }
+
+        // 3. Lógica: pasos fijos (juego + física), luego update y animaciones
+        let steps = self.timestep.advance(self.ctx.time.delta());
+        let fixed_dt = self.timestep.step().as_secs_f32();
+        for _ in 0..steps {
+            systems::store_previous_transforms(&mut self.ctx.world);
+            self.game.fixed_update(&mut self.ctx);
+            let ctx = &mut self.ctx;
+            ctx.physics.step(&mut ctx.world, fixed_dt);
+        }
+        systems::animate_sprites(&mut self.ctx.world, self.ctx.time.delta_secs());
         self.game.update(&mut self.ctx);
-        self.game.render(&mut self.ctx, self.timestep.alpha());
+
+        // 4. Dibujo: posiciones finales, lo que dibuje el juego y el mundo
+        let alpha = self.timestep.alpha();
+        systems::propagate_transforms(&mut self.ctx.world, alpha);
+        self.game.render(&mut self.ctx, alpha);
+        if self.ctx.draw_world {
+            let view = self.ctx.visible_world_rect().expanded(64.0);
+            let ctx = &mut self.ctx;
+            let (space, layer) = (ctx.draw.space(), ctx.draw.layer());
+            ctx.draw.set_space(Space::World);
+            systems::draw_tilemaps(&ctx.world, &mut ctx.draw, view);
+            systems::draw_sprites(&ctx.world, &mut ctx.draw);
+            ctx.draw.set_space(space);
+            ctx.draw.set_layer(layer);
+        }
 
         // 3. Aplicar lo que el juego pidió
         if self.ctx.title_dirty {

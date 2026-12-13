@@ -1,0 +1,8 @@
+{
+  "componentes": {
+    "sprite": { "imagen": "imagenes/moneda.png", "cuadro": [12, 12], "capa": 5 },
+    "animador": { "animaciones": { "girar": { "desde": 0, "cuadros": 6, "fps": 10 } } },
+    "colisionador": { "forma": "circulo", "radio": 5, "sensor": true },
+    "etiquetas": ["moneda"]
+  }
+}

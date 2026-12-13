@@ -1,0 +1,18 @@
+{
+  "nombre": "jugador",
+  "componentes": {
+    "sprite": { "imagen": "imagenes/jugador.png", "cuadro": [16, 16], "capa": 10 },
+    "animador": {
+      "inicial": "quieto",
+      "animaciones": {
+        "quieto": { "desde": 0, "cuadros": 2, "fps": 2 },
+        "correr": { "desde": 2, "cuadros": 4, "fps": 12 },
+        "saltar": { "desde": 6, "cuadros": 1, "fps": 1 },
+        "caer": { "desde": 7, "cuadros": 1, "fps": 1 }
+      }
+    },
+    "colisionador": { "forma": "caja", "tamano": [10, 14], "desplazamiento": [0, -1] },
+    "personaje": {},
+    "etiquetas": ["jugador"]
+  }
+}

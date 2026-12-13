@@ -3,13 +3,16 @@
 
 use std::path::{Path, PathBuf};
 
-use motor_core::math::Vec2;
+use motor_audio::{Audio, SoundId};
+use motor_core::math::{Rect, Vec2};
 use motor_core::{Color, FpsCounter, Time};
 use motor_render::{
     Camera2D, DrawList, FontError, FontId, FrameStats, Renderer, TextureError, TextureFilter,
     TextureId,
 };
+use motor_scene::{ComponentRegistry, Entity, LoadedScene, Physics, SceneError, World};
 
+use crate::assets::{AssetError, Assets, SceneLoader};
 use crate::input::Input;
 
 /// Acceso del juego al motor durante un cuadro.
@@ -24,6 +27,20 @@ pub struct Context {
     pub camera: Camera2D,
     /// Color con el que se limpia la pantalla antes de dibujar.
     pub clear_color: Color,
+    /// Entidades y componentes. El motor simula su física y dibuja sus
+    /// sprites y mapas de tiles automáticamente.
+    pub world: World,
+    /// Física 2D del mundo (gravedad, consultas de solapamiento, rayos...).
+    pub physics: Physics,
+    /// Sonido.
+    pub audio: Audio,
+    /// Caché de imágenes, sonidos y prefabs, con recarga en caliente.
+    pub assets: Assets,
+    /// Componentes que se pueden usar en escenas y prefabs JSON. Registra
+    /// aquí los del juego: `ctx.components.register::<Moneda>("moneda")`.
+    pub components: ComponentRegistry,
+    /// ¿Dibujar automáticamente los sprites y tilemaps del mundo? (Sí, por defecto.)
+    pub draw_world: bool,
 
     pub(crate) renderer: Option<Renderer>,
     pub(crate) fps: FpsCounter,
@@ -37,13 +54,26 @@ pub struct Context {
 }
 
 impl Context {
-    pub(crate) fn new(time: Time, title: String, vsync: bool, camera: Camera2D) -> Self {
+    pub(crate) fn new(
+        time: Time,
+        title: String,
+        vsync: bool,
+        camera: Camera2D,
+        assets: Assets,
+        audio: Audio,
+    ) -> Self {
         Self {
             input: Input::default(),
             time,
             draw: DrawList::default(),
             camera,
             clear_color: Color::srgb_u8(24, 24, 37),
+            world: World::new(),
+            physics: Physics::default(),
+            audio,
+            assets,
+            components: ComponentRegistry::default(),
+            draw_world: true,
             renderer: None,
             fps: FpsCounter::default(),
             window_size: (0, 0),
@@ -131,6 +161,101 @@ impl Context {
     /// Tamaño del área del mundo que se ve ahora mismo.
     pub fn visible_world_size(&self) -> Vec2 {
         self.camera.visible_size(self.window_size)
+    }
+
+    /// Rectángulo del mundo que se ve ahora mismo.
+    pub fn visible_world_rect(&self) -> Rect {
+        Rect::from_center_size(self.camera.position, self.visible_world_size())
+    }
+
+    // --- Mundo, escenas y assets --------------------------------------------
+
+    /// Carga una imagen de la carpeta de assets (solo la primera vez; luego
+    /// devuelve la misma). Se recarga sola al guardarla si hay recarga en caliente.
+    pub fn texture(&mut self, path: &str) -> Result<TextureId, TextureError> {
+        let renderer = self.renderer.as_mut().ok_or(TextureError::NotReady)?;
+        self.assets.texture(renderer, path, None)
+    }
+
+    /// Como [`Context::texture`], eligiendo el filtro.
+    pub fn texture_with(
+        &mut self,
+        path: &str,
+        filter: TextureFilter,
+    ) -> Result<TextureId, TextureError> {
+        let renderer = self.renderer.as_mut().ok_or(TextureError::NotReady)?;
+        self.assets.texture(renderer, path, Some(filter))
+    }
+
+    /// Carga un sonido (WAV u OGG) de la carpeta de assets.
+    pub fn sound(&mut self, path: &str) -> Result<SoundId, AssetError> {
+        Ok(self.assets.sound(&mut self.audio, path)?)
+    }
+
+    /// Carga una escena JSON de la carpeta de assets y crea sus entidades.
+    ///
+    /// No borra lo que ya hay: llama antes a [`Context::clear_world`] si quieres
+    /// cambiar de nivel.
+    pub fn load_scene(&mut self, path: &str) -> Result<LoadedScene, SceneError> {
+        let full = self.assets.path(path);
+        let json = std::fs::read_to_string(&full)
+            .map_err(|e| SceneError::Asset(format!("{}: {e}", full.display())))?;
+        let renderer = self
+            .renderer
+            .as_mut()
+            .ok_or_else(|| SceneError::Asset("el renderizador aún no está listo".to_owned()))?;
+        let mut loader = SceneLoader {
+            assets: &mut self.assets,
+            renderer,
+        };
+        let scene = motor_scene::load_scene(&mut self.world, &json, &self.components, &mut loader)
+            .map_err(|e| match e {
+                SceneError::Json(e) => SceneError::Invalid(format!("{path}: JSON no válido: {e}")),
+                SceneError::Invalid(e) => SceneError::Invalid(format!("{path}: {e}")),
+                other => other,
+            })?;
+        log::info!(
+            "escena «{}» cargada: {} entidades",
+            if scene.name.is_empty() {
+                path
+            } else {
+                &scene.name
+            },
+            scene.entities.len()
+        );
+        Ok(scene)
+    }
+
+    /// Crea una entidad a partir de un prefab (`assets/prefabs/<nombre>.json`).
+    pub fn spawn_prefab(&mut self, name: &str, position: Vec2) -> Result<Entity, SceneError> {
+        let renderer = self
+            .renderer
+            .as_mut()
+            .ok_or_else(|| SceneError::Asset("el renderizador aún no está listo".to_owned()))?;
+        let mut loader = SceneLoader {
+            assets: &mut self.assets,
+            renderer,
+        };
+        motor_scene::spawn_prefab(
+            &mut self.world,
+            name,
+            position,
+            &self.components,
+            &mut loader,
+        )
+    }
+
+    /// Borra todas las entidades y cuerpos físicos.
+    pub fn clear_world(&mut self) {
+        self.world.clear();
+        self.physics.clear();
+    }
+
+    /// Archivos de la carpeta de assets que cambiaron en este cuadro
+    /// (rutas relativas, con `/`). Las imágenes y sonidos se recargan solos;
+    /// usa esta lista para recargar, por ejemplo, el nivel actual.
+    pub fn changed_assets(&self) -> &[String] {
+        self.assets.changed()
     }
 
     // --- Recursos ----------------------------------------------------------
