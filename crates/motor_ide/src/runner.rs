@@ -9,6 +9,8 @@ use std::path::{Path, PathBuf};
 use std::process::{Child, ChildStdin, Command, Stdio};
 use std::sync::{Arc, Mutex};
 
+use crate::perf::{self, Perf, Sample};
+
 /// Tipo de línea de la consola (decide su color).
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum LineKind {
@@ -40,6 +42,8 @@ pub struct ConsoleLine {
 #[derive(Default)]
 struct Shared {
     lines: Vec<ConsoleLine>,
+    /// Informes de rendimiento del juego (no van a la consola).
+    perf: Perf,
     /// La última línea fue un error: las siguientes con sangría también lo son.
     in_error: bool,
 }
@@ -51,6 +55,8 @@ pub struct GameRunner {
     /// Para mandarle órdenes al juego (`pausa`, `seguir`, `paso`).
     control: Option<ChildStdin>,
     paused: bool,
+    /// ¿Se le pide al juego que mida su rendimiento?
+    profiling: bool,
     /// Otra orden de `motor` en marcha (como `export`).
     task: Option<Child>,
     shared: Arc<Mutex<Shared>>,
@@ -77,6 +83,7 @@ impl GameRunner {
             child: None,
             control: None,
             paused: false,
+            profiling: false,
             task: None,
             shared: Arc::default(),
             repaint: Arc::new(|| {}),
@@ -124,6 +131,10 @@ impl GameRunner {
         self.control = child.stdin.take();
         self.paused = false;
         self.child = Some(child);
+        self.lock().perf = Perf::default();
+        if self.profiling {
+            self.send("perfil");
+        }
         Ok(())
     }
 
@@ -185,6 +196,23 @@ impl GameRunner {
         if self.send("paso") {
             self.paused = true;
         }
+    }
+
+    /// Pide al juego (también al que se lance después) que mida su rendimiento.
+    pub fn set_profiling(&mut self, on: bool) {
+        if on != self.profiling {
+            self.profiling = on;
+            self.send(if on { "perfil" } else { "perfil no" });
+        }
+    }
+
+    /// Copia de los informes de rendimiento recibidos.
+    pub fn perf(&self) -> Perf {
+        self.lock().perf.clone()
+    }
+
+    fn lock(&self) -> std::sync::MutexGuard<'_, Shared> {
+        self.shared.lock().unwrap_or_else(|e| e.into_inner())
     }
 
     fn send(&mut self, command: &str) -> bool {
@@ -284,6 +312,18 @@ fn spawn_reader(
         while reader.read_until(b'\n', &mut buf).is_ok_and(|n| n > 0) {
             let raw = String::from_utf8_lossy(&buf);
             let raw = raw.trim_end_matches(['\r', '\n']);
+            if raw.starts_with(perf::PREFIX) {
+                if let Some(sample) = Sample::parse(raw) {
+                    shared
+                        .lock()
+                        .unwrap_or_else(|e| e.into_inner())
+                        .perf
+                        .push(sample);
+                    repaint();
+                }
+                buf.clear();
+                continue;
+            }
             {
                 let mut s = shared.lock().unwrap_or_else(|e| e.into_inner());
                 let line = parse_line(raw, s.in_error);
@@ -377,5 +417,27 @@ mod tests {
             Some(("C:/juego/scripts/a.py".to_owned(), 3))
         );
         assert_eq!(find_location("nada que ver"), None);
+    }
+
+    #[test]
+    fn los_informes_de_rendimiento_no_van_a_la_consola() {
+        let shared: Arc<Mutex<Shared>> = Arc::default();
+        let text = "hola\n@motor-perfil {\"fps\":59.5,\"cuadro_ms\":16.8,\"trabajo_ms\":2.0,\"zonas\":[]}\nadiós\n";
+        let (tx, rx) = std::sync::mpsc::channel();
+        spawn_reader(
+            std::io::Cursor::new(text.as_bytes().to_vec()),
+            shared.clone(),
+            Arc::new(move || {
+                let _ = tx.send(());
+            }),
+        );
+        for _ in 0..3 {
+            rx.recv_timeout(std::time::Duration::from_secs(5)).unwrap();
+        }
+        let s = shared.lock().unwrap();
+        let texts: Vec<&str> = s.lines.iter().map(|l| l.text.as_str()).collect();
+        assert_eq!(texts, ["hola", "adiós"]);
+        assert_eq!(s.perf.last.as_ref().map(|p| p.fps), Some(59.5));
+        assert_eq!(s.perf.history.len(), 1);
     }
 }

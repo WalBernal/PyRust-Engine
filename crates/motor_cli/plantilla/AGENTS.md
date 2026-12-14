@@ -21,8 +21,12 @@ los archivos a mano:
 - `ejecutar_juego` ejecuta el juego sin ventana (pulsando teclas y siguiendo
   entidades) y devuelve errores, `print()` y el estado final. `captura`
   devuelve una imagen.
+- `medir_rendimiento` dice cuánto tarda cada parte del cuadro y cada script.
+  Úsalo si el juego va lento o antes de llenar una escena de entidades con
+  script.
 
-Sin el servidor: `motor run` abre el juego y `motor ide` el IDE.
+Sin el servidor: `motor run` abre el juego (F3 muestra el rendimiento) y
+`motor ide` el IDE.
 
 ## Reglas
 

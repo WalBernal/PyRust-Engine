@@ -2,12 +2,13 @@
 
 > Motor de videojuegos 2D propio para proyectos personales y docencia: núcleo en Rust (wgpu, hecs, rapier2d, kira), juegos escritos en Python (PyO3, intérprete embebido) y un IDE propio (egui). Escenas y prefabs en JSON con claves en español; la API de Python usa nombres en inglés y los mensajes van en español.
 
-Un juego es una carpeta con `proyecto.json`, `escenas/*.json`, `prefabs/*.json`, `scripts/*.py`, `imagenes/*.png` y `sonidos/`. Se crea con `motor new <carpeta> [--plantilla <tema>]`, se edita con `motor ide`, se ejecuta con `motor run` y se exporta (con Python incluido) con `motor export`. `motor empaquetar` prepara el IDE para los ordenadores de una clase. Para agentes de IA, `motor mcp <carpeta>` es un servidor MCP (stdio) con las mismas operaciones que el IDE y con `ejecutar_juego`, que simula el juego sin ventana y devuelve errores, `print()` y el estado de las entidades.
+Un juego es una carpeta con `proyecto.json`, `escenas/*.json`, `prefabs/*.json`, `scripts/*.py`, `imagenes/*.png` y `sonidos/`. Se crea con `motor new <carpeta> [--plantilla <tema>]`, se edita con `motor ide`, se ejecuta con `motor run` y se exporta (con Python incluido) con `motor export`. `motor empaquetar` prepara el IDE para los ordenadores de una clase. Para agentes de IA, `motor mcp <carpeta>` es un servidor MCP (stdio) con las mismas operaciones que el IDE y con `ejecutar_juego`, que simula el juego sin ventana y devuelve errores, `print()` y el estado de las entidades, y `medir_rendimiento`, que dice cuánto tarda cada parte del cuadro y cada script. En la ventana del juego, F3 muestra el rendimiento; `motor bench` mide el motor con escenarios fijos.
 
 ## Documentación
 
 - [README](README.md): estado por etapas, primer juego, atajos del IDE y ejemplos.
 - [Documento de diseño](docs/documento-de-diseno.md): arquitectura, decisiones y roadmap.
+- [Rendimiento](docs/rendimiento.md): cómo medir (F3, `--perfil`, `motor bench`, Tracy), resultados y consejos para scripts rápidos.
 - [API de Python (stub)](crates/motor_python/src/motor.pyi): todas las clases y funciones (`Script`, `Input`, `Draw`, `Scene`, `Camera`, `Audio`, `Time`, `Game`, `Vec2`, `Entity`, `Key`, `UI` para menús y barras, `Save` para guardar partidas).
 - [Formatos JSON y scripts](crates/motor_mcp/src/guia_json.md): escenas, tilemaps, prefabs, componentes, eventos de los scripts y el modo aula.
 - [Indicaciones para agentes en un proyecto](crates/motor_cli/plantilla/AGENTS.md): lo que reciben los proyectos nuevos.

@@ -8,7 +8,7 @@
 //! |--------------------|-----------------------------------------|
 //! | Ratón / A-D / ←-→  | Mover la pala                           |
 //! | Espacio / clic     | Lanzar la pelota · reintentar           |
-//! | F3                 | Vista de depuración (cajas de colisión) |
+//! | F3                 | Vista de depuración (cajas de colisión y panel de rendimiento del motor) |
 //! | M                  | Modo demo (la CPU juega sola)           |
 //! | P                  | Pausa                                   |
 //! | F12                | Captura en `capturas/breakout.png`      |

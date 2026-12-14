@@ -19,6 +19,7 @@ use crate::config::{self, Config};
 use crate::icons::{self, ButtonStyle, Icon};
 use crate::journal;
 use crate::maps::MapTab;
+use crate::perf;
 use crate::project::{self, ProjectFiles, full, valid_name};
 use crate::runner::{ConsoleLine, GameRunner, LineKind};
 use crate::sprites::SpriteTab;
@@ -86,6 +87,8 @@ struct Workspace {
     runner: GameRunner,
     status: Status,
     seen_lines: usize,
+    /// ¿Se ve el panel «Rendimiento»?
+    show_perf: bool,
     last_tick: Instant,
     dialog: Option<Dialog>,
     /// Cambios de un agente de IA (`motor mcp`).
@@ -174,6 +177,13 @@ impl IdeApp {
         };
         if let Some(root) = options.project {
             app.open_project(&cc.egui_ctx, root, options.open);
+        }
+        // `MOTOR_IDE_RENDIMIENTO`: abrir con el panel de rendimiento (para pruebas).
+        if let Some(ws) = &mut app.ws
+            && std::env::var_os("MOTOR_IDE_RENDIMIENTO").is_some()
+        {
+            ws.show_perf = true;
+            ws.runner.set_profiling(true);
         }
         app
     }
@@ -678,6 +688,7 @@ impl Workspace {
             runner,
             status: Status::default(),
             seen_lines: 0,
+            show_perf: false,
             last_tick: Instant::now(),
             dialog: None,
             agent: AgentWatch::default(),
@@ -1391,6 +1402,38 @@ impl Workspace {
         }
     }
 
+    fn perf_panel(&mut self, ui: &mut egui::Ui) {
+        if !self.show_perf {
+            return;
+        }
+        let running = self.runner.is_running();
+        let perf = self.runner.perf();
+        egui::Panel::right("rendimiento")
+            .resizable(true)
+            .default_size(280.0)
+            .size_range(220.0..=520.0)
+            .show(ui, |ui| {
+                ui.add_space(6.0);
+                ui.horizontal(|ui| {
+                    ui.label(
+                        RichText::new("RENDIMIENTO")
+                            .small()
+                            .strong()
+                            .color(theme::dim()),
+                    );
+                    ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+                        if ui.small_button("×").on_hover_text("Cerrar").clicked() {
+                            self.show_perf = false;
+                            self.runner.set_profiling(false);
+                        }
+                    });
+                });
+                ScrollArea::vertical()
+                    .auto_shrink([false, false])
+                    .show(ui, |ui| perf::show(ui, &perf, running));
+            });
+    }
+
     fn console(&mut self, ui: &mut egui::Ui) {
         let mut jump = None;
         egui::Panel::bottom("consola")
@@ -1755,6 +1798,18 @@ impl IdeApp {
                         {
                             ws.run(None, &self.api, self.checker.as_ref());
                         }
+                        let style = if ws.show_perf {
+                            ButtonStyle::Selected
+                        } else {
+                            ButtonStyle::Flat
+                        };
+                        if icons::button(ui, Icon::Chart, "", style)
+                            .on_hover_text("Rendimiento: FPS y cuánto tarda cada parte del juego (lógica, física, cada script, dibujo)")
+                            .clicked()
+                        {
+                            ws.show_perf = !ws.show_perf;
+                            ws.runner.set_profiling(ws.show_perf);
+                        }
                         if icons::button(ui, Icon::Save, "", ButtonStyle::Flat)
                             .on_hover_text("Guardar (Ctrl+S)")
                             .clicked()
@@ -1815,6 +1870,7 @@ impl eframe::App for IdeApp {
                 ws.status_bar(ui);
                 ws.console(ui);
                 ws.tree_panel(ui);
+                ws.perf_panel(ui);
                 egui::CentralPanel::no_frame().show(ui, |ui| {
                     ws.file_tabs(ui);
                     let root = ws.root.clone();

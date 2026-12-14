@@ -59,6 +59,12 @@ pub struct Context {
     pub(crate) vsync_dirty: bool,
     pub(crate) exit_requested: bool,
     pub(crate) last_stats: FrameStats,
+    /// Panel de rendimiento (F3) visible.
+    show_stats: bool,
+    /// El IDE pidió el informe del profiler (orden `perfil`).
+    pub(crate) profile_stream: bool,
+    /// Se pidió medir todo el juego (`AppConfig::profile`).
+    pub(crate) profile_always: bool,
 }
 
 impl Context {
@@ -94,6 +100,9 @@ impl Context {
             vsync_dirty: false,
             exit_requested: false,
             last_stats: FrameStats::default(),
+            show_stats: false,
+            profile_stream: false,
+            profile_always: false,
         }
     }
 
@@ -167,6 +176,33 @@ impl Context {
     /// Estadísticas de dibujo del cuadro anterior (cuadriláteros y llamadas a la GPU).
     pub fn render_stats(&self) -> FrameStats {
         self.last_stats
+    }
+
+    /// Nombre de la GPU con la que se dibuja (`None` sin ventana).
+    pub fn gpu_name(&self) -> Option<String> {
+        let info = self.renderer.as_ref()?.adapter_info();
+        Some(format!("{} ({:?})", info.name, info.backend))
+    }
+
+    /// ¿Se ve el panel de rendimiento (F3)?
+    pub fn show_stats(&self) -> bool {
+        self.show_stats
+    }
+
+    /// Muestra u oculta el panel de rendimiento (lo mismo que pulsar F3).
+    /// Mientras se ve, el profiler mide ([`motor_core::profile`]).
+    pub fn set_show_stats(&mut self, on: bool) {
+        self.show_stats = on;
+        self.sync_profiler();
+    }
+
+    /// Enciende el profiler si alguien lo necesita (panel, IDE o configuración)
+    /// y lo apaga si no.
+    pub(crate) fn sync_profiler(&self) {
+        let wanted = self.show_stats || self.profile_stream || self.profile_always;
+        if wanted != motor_core::profile::is_enabled() {
+            motor_core::profile::set_enabled(wanted);
+        }
     }
 
     // --- Coordenadas -------------------------------------------------------

@@ -6,7 +6,7 @@ use std::sync::Arc;
 use std::time::{Duration, Instant};
 
 use motor_audio::Audio;
-use motor_core::{FixedTimestep, Time};
+use motor_core::{FixedTimestep, Time, profile};
 use motor_render::{Camera2D, RenderError, Renderer, Space};
 use motor_scene::systems;
 use winit::application::ApplicationHandler;
@@ -31,8 +31,13 @@ pub const SCREENSHOT_ENV: &str = "MOTOR_SCREENSHOT";
 pub const SCREENSHOT_FRAME_ENV: &str = "MOTOR_SCREENSHOT_FRAME";
 
 /// Variable de entorno: si existe, el juego lee órdenes de su entrada estándar
-/// (una por línea): `pausa`, `seguir` y `paso`. La usa el IDE.
+/// (una por línea): `pausa`, `seguir`, `paso` y `perfil`. La usa el IDE.
 pub const CONTROL_ENV: &str = "MOTOR_CONTROL";
+
+/// Prefijo de las líneas con el informe del profiler que el juego escribe en
+/// su salida estándar cuando el IDE se lo pide (orden `perfil`). Después va
+/// el informe en JSON ([`profile::Report::to_json`]).
+pub const PROFILE_LINE_PREFIX: &str = "@motor-perfil ";
 
 /// Configuración de la ventana y del bucle de juego.
 #[derive(Debug, Clone)]
@@ -59,6 +64,9 @@ pub struct AppConfig {
     pub hot_reload: bool,
     /// Abrir el dispositivo de audio.
     pub audio: bool,
+    /// Medir cuánto tarda cada parte del cuadro desde el principio y, al
+    /// cerrar, escribir el resumen en la consola. (Con F3 se mide igualmente.)
+    pub profile: bool,
 }
 
 impl Default for AppConfig {
@@ -75,6 +83,7 @@ impl Default for AppConfig {
             assets_dir: PathBuf::from("assets"),
             hot_reload: cfg!(debug_assertions),
             audio: true,
+            profile: false,
         }
     }
 }
@@ -130,6 +139,12 @@ impl AppConfig {
     /// Activa o desactiva el audio.
     pub fn with_audio(mut self, on: bool) -> Self {
         self.audio = on;
+        self
+    }
+
+    /// Mide el rendimiento desde el principio y escribe el resumen al cerrar.
+    pub fn with_profile(mut self, on: bool) -> Self {
+        self.profile = on;
         self
     }
 }
@@ -242,7 +257,7 @@ impl<G: Game> App<G> {
         } else {
             Audio::silent()
         };
-        let ctx = Context::new(
+        let mut ctx = Context::new(
             Time::new(timestep.step()),
             config.title.clone(),
             config.vsync,
@@ -250,6 +265,8 @@ impl<G: Game> App<G> {
             Assets::new(&config.assets_dir, config.hot_reload),
             audio,
         );
+        ctx.profile_always = config.profile;
+        ctx.sync_profiler();
         Self {
             config,
             game,
@@ -314,12 +331,17 @@ impl<G: Game> App<G> {
 
         // 2. Assets cambiados en disco
         {
+            let _z = profile::zone("assets");
             let ctx = &mut self.ctx;
             ctx.assets.poll(ctx.renderer.as_mut(), &mut ctx.audio);
         }
 
         // 3 y 4. Lógica y lista de dibujo
         self.apply_control();
+        if self.ctx.input.key_pressed(winit::keyboard::KeyCode::F3) {
+            let show = !self.ctx.show_stats();
+            self.ctx.set_show_stats(show);
+        }
         simulate(&mut self.ctx, &mut self.game, &mut self.timestep);
 
         // 3. Aplicar lo que el juego pidió
@@ -351,8 +373,7 @@ impl<G: Game> App<G> {
         }
 
         // 5. Cerrar el cuadro
-        self.ctx.draw.clear();
-        self.ctx.input.end_frame();
+        finish_frame(&mut self.ctx, raw_delta);
         if capture_now {
             self.ctx.exit();
         }
@@ -366,6 +387,12 @@ impl<G: Game> App<G> {
             self.shut_down = true;
             self.game.shutdown(&mut self.ctx);
             log::info!("cerrando tras {} cuadros", self.ctx.time.frame_count());
+            if self.config.profile {
+                let summary = profile::summary();
+                if !summary.is_empty() {
+                    println!("\nRendimiento (todo el juego):\n{}", summary.to_text());
+                }
+            }
         }
         event_loop.exit();
     }
@@ -388,9 +415,17 @@ fn spawn_control_reader() -> std::sync::mpsc::Receiver<String> {
     rx
 }
 
-/// Aplica una orden del IDE: `pausa`, `seguir` o `paso`.
+/// Aplica una orden del IDE: `pausa`, `seguir`, `paso`, `perfil` o `perfil no`.
 pub(crate) fn apply_command(ctx: &mut Context, command: &str) {
     match command {
+        "perfil" => {
+            ctx.profile_stream = true;
+            profile::set_enabled(true);
+        }
+        "perfil no" => {
+            ctx.profile_stream = false;
+            ctx.sync_profiler();
+        }
         "pausa" => {
             ctx.debug_paused = true;
             log::info!("⏸ juego en pausa");
@@ -408,8 +443,24 @@ pub(crate) fn apply_command(ctx: &mut Context, command: &str) {
     }
 }
 
+/// Final de cada cuadro: contadores, informe del profiler y limpieza.
+fn finish_frame(ctx: &mut Context, frame_time: Duration) {
+    if profile::is_enabled() {
+        profile::counter("entidades", u64::from(ctx.world.len()));
+        if profile::end_frame(frame_time) && ctx.profile_stream {
+            use std::io::Write;
+            let line = format!("{PROFILE_LINE_PREFIX}{}\n", profile::report().to_json());
+            let mut out = std::io::stdout().lock();
+            let _ = out.write_all(line.as_bytes()).and_then(|()| out.flush());
+        }
+    }
+    ctx.draw.clear();
+    ctx.input.end_frame();
+}
+
 /// Lógica de un cuadro, común a la ventana y al modo sin ventana.
 fn simulate<G: Game>(ctx: &mut Context, game: &mut G, timestep: &mut FixedTimestep) {
+    let logic = profile::zone("lógica");
     // Lógica: pasos fijos (juego + física), luego update y animaciones.
     // En pausa no avanza la simulación (ni se acumula tiempo para después).
     // En la pausa del depurador, "paso" avanza exactamente un paso fijo.
@@ -424,30 +475,60 @@ fn simulate<G: Game>(ctx: &mut Context, game: &mut G, timestep: &mut FixedTimest
     };
     let fixed_dt = timestep.step().as_secs_f32();
     for _ in 0..steps {
+        let _z = profile::zone("paso fijo");
         systems::store_previous_transforms(&mut ctx.world);
-        game.fixed_update(ctx);
+        {
+            let _z = profile::zone("fixed_update");
+            game.fixed_update(ctx);
+        }
+        let _z = profile::zone("física");
         ctx.physics.step(&mut ctx.world, fixed_dt);
     }
-    if stepping {
-        systems::animate_sprites(&mut ctx.world, fixed_dt);
-    } else if !frozen {
-        systems::animate_sprites(&mut ctx.world, ctx.time.delta_secs());
+    {
+        let _z = profile::zone("animaciones");
+        if stepping {
+            systems::animate_sprites(&mut ctx.world, fixed_dt);
+        } else if !frozen {
+            systems::animate_sprites(&mut ctx.world, ctx.time.delta_secs());
+        }
     }
-    game.update(ctx);
+    {
+        let _z = profile::zone("update");
+        game.update(ctx);
+    }
     ctx.debug_step = false;
+    drop(logic);
 
     // Dibujo: posiciones finales, lo que dibuje el juego y el mundo.
+    let _z = profile::zone("dibujo");
     let alpha = timestep.alpha();
-    systems::propagate_transforms(&mut ctx.world, alpha);
-    game.render(ctx, alpha);
+    {
+        let _z = profile::zone("transformaciones");
+        systems::propagate_transforms(&mut ctx.world, alpha);
+    }
+    {
+        let _z = profile::zone("render");
+        game.render(ctx, alpha);
+    }
     if ctx.draw_world {
+        // Solo se anota lo que cae (más o menos) dentro de la cámara.
         let view = ctx.visible_world_rect().expanded(64.0);
         let (space, layer) = (ctx.draw.space(), ctx.draw.layer());
         ctx.draw.set_space(Space::World);
-        systems::draw_tilemaps(&ctx.world, &mut ctx.draw, view);
-        systems::draw_sprites(&ctx.world, &mut ctx.draw);
+        {
+            let _z = profile::zone("mapas");
+            systems::draw_tilemaps(&ctx.world, &mut ctx.draw, view);
+        }
+        {
+            let _z = profile::zone("sprites");
+            systems::draw_sprites(&ctx.world, &mut ctx.draw, view);
+        }
         ctx.draw.set_space(space);
         ctx.draw.set_layer(layer);
+    }
+    if ctx.show_stats() {
+        let window = ctx.window_size();
+        crate::stats::draw_overlay(&mut ctx.draw, window);
     }
 }
 
@@ -484,14 +565,20 @@ impl<G: Game> Headless<G> {
     }
 
     /// Avanza un cuadro de `delta_secs` segundos.
+    ///
+    /// Para el profiler, cada cuadro dura lo que tardó de verdad (sin ventana
+    /// no hay que esperar a la pantalla).
     pub fn frame(&mut self, delta_secs: f32) {
+        let start = Instant::now();
         self.ctx
             .time
             .advance(Duration::from_secs_f32(delta_secs.max(0.0)));
-        self.ctx.assets.poll(None, &mut self.ctx.audio);
+        {
+            let _z = profile::zone("assets");
+            self.ctx.assets.poll(None, &mut self.ctx.audio);
+        }
         simulate(&mut self.ctx, &mut self.game, &mut self.timestep);
-        self.ctx.draw.clear();
-        self.ctx.input.end_frame();
+        finish_frame(&mut self.ctx, start.elapsed());
     }
 
     /// Avanza `count` cuadros de `delta_secs` segundos.

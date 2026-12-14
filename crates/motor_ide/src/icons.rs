@@ -50,6 +50,8 @@ pub enum Icon {
     Pencil,
     /// Goma.
     Eraser,
+    /// Gráfica de barras (rendimiento).
+    Chart,
     /// Bote de pintura.
     Bucket,
     /// Cuentagotas.
@@ -290,6 +292,11 @@ pub fn paint(painter: &egui::Painter, rect: Rect, icon: Icon, color: Color32) {
                 Stroke::NONE,
             ));
             shapes.push(poly(vec![p(2.5, 10.5), p(5.5, 13.5), p(1.5, 14.5)]));
+        }
+        Icon::Chart => {
+            shapes.push(Shape::rect_filled(r(2.5, 9.0, 5.0, 13.5), 0.5, color));
+            shapes.push(Shape::rect_filled(r(6.75, 5.5, 9.25, 13.5), 0.5, color));
+            shapes.push(Shape::rect_filled(r(11.0, 2.5, 13.5, 13.5), 0.5, color));
         }
         Icon::Eraser => {
             shapes.push(Shape::convex_polygon(

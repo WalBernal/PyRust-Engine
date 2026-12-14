@@ -8,6 +8,7 @@
 
 use std::cell::RefCell;
 use std::path::PathBuf;
+use std::sync::Arc;
 
 use motor_core::math::Rect;
 use motor_runtime::Context;
@@ -60,6 +61,8 @@ pub(crate) struct ScriptInstance {
     pub obj: Py<PyAny>,
     pub hooks: u32,
     pub started: bool,
+    /// Nombre de la clase (para el profiler).
+    pub class_name: Arc<str>,
 }
 
 /// Componente: entidades que tocaba en el paso anterior (para detectar

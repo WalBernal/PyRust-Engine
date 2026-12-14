@@ -39,6 +39,7 @@ pub use host::{MOTOR_PY, PythonGame, init_python};
 pub use inspect::{EntityInfo, capture_prints, entities, key_codes, take_prints};
 pub use project::{
     AssistantMode, CameraDef, Classroom, PROJECT_FILE, Project, ProjectError, run_project,
+    run_project_with,
 };
 pub use runtime::{PythonRuntime, python_runtime};
 

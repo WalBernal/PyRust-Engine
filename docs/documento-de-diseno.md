@@ -168,7 +168,7 @@ La idea no es meter un chat dentro del editor, sino hacer que **el motor sea ope
 1. **Servidor MCP (`motor_mcp`, ✅ Etapa 6)** que expone herramientas (con nombres en español, como el resto del proyecto):
    - Conocer: `info_proyecto`, `referencia_api`, `leer_archivo`, `ver_escena`, `revisar_proyecto`
    - Cambiar: `escribir_archivo`, `crear_script`, `crear_escena`, `pintar_mapa`, `editar_leyenda`, `colocar_entidad`, `editar_entidad`, `quitar_entidad`
-   - Comprobar: `ejecutar_juego` (sin ventana: errores, `print()`, posiciones y estado final), `captura`
+   - Comprobar: `ejecutar_juego` (sin ventana: errores, `print()`, posiciones y estado final), `medir_rendimiento` (Etapa 8), `captura`
    - Historial: `historial_cambios`, `deshacer_cambio`
    - Pendientes: `run_tests` y `profile_frame`
    
@@ -302,9 +302,17 @@ Se hace **antes** que la IA y el piloto en clase por dos razones:
   - **Plantillas por tema:** `plantillas/<tema>/` añade o sustituye archivos de la básica: `movimiento`, `colisiones`, `estados`, `enemigos`, `interfaz` y `guardado`, cada una con `GUIA.md`. La bienvenida del IDE tiene un selector de plantilla y abre la guía al crear el proyecto. Una prueba (`tests/plantillas.rs`) crea cada plantilla, la revisa como el IDE y la ejecuta sin ventana con teclas simuladas.
   - **Pendiente:** el taller con alumnos (el hito), un instalador `.msi` si hiciera falta, firmar el ejecutable (Windows SmartScreen avisa de programas sin firmar) y un paquete para macOS.
 
-### Etapa 8 — Optimización (continua)
+### Etapa 8 — Optimización (continua) ✅ primera ronda completada
 - Profiling con Tracy, sistemas en paralelo (scheduler multihilo), culling, instancing, pools de memoria.
 - Benchmarks reproducibles (ej. 50 000 sprites a 60 FPS como meta 2D).
+- **Resultado** (detalles y números en [rendimiento.md](rendimiento.md)):
+  - **Profiler propio** (`motor_core::profile`): zonas anidadas por hilo (`profile::zone("física")`), contadores, un informe cada medio segundo y un resumen de toda la partida. Apagado no cuesta nada (una comprobación por zona). Cada clase de Python tiene su zona, con el número de entidades que la usan. Con la característica `tracy`, las zonas se mandan también a Tracy.
+  - **Dónde se ve:** F3 en el juego (panel dibujado por el motor), el panel «Rendimiento» del IDE (el juego manda `@motor-perfil {json}` por su salida cuando el IDE le pide `perfil`), `motor run --perfil` (resumen al cerrar) y la herramienta MCP `medir_rendimiento` (cumple el `profile_frame` pendiente de la Etapa 6).
+  - **`motor bench`**: escenarios `sprites` y `entidades` (50 000, con ventana, en un proceso hijo cada uno) y `scripts` y `fisica` (1 000, sin ventana), con calentamiento, tabla, `--detalle` y `--json`.
+  - **Optimizaciones medidas:** transformaciones sin `HashMap` (6,47 → 0,30 ms con 50 000 entidades), culling en el ECS y en el renderizador, y ordenar por claves aparte, sin ordenar si ya viene en orden (0,41 → 0,07 ms). Resultado: `entidades` de 104 a 655 FPS y `sprites` de 589 a 728 FPS. La meta de 50 000 sprites a 60 FPS se cumple con un cuadro de 1,4 ms. El instancing ya existía desde la Etapa 1.
+  - **Descartado tras medir:** preparar instancias con rayon (igual o más lento: el paso copia memoria, no calcula), la física paralela de rapier (más lenta con 1 000 y 3 000 cuerpos), el planificador multihilo (los sistemas del motor ya suman menos de 1 ms; lo caro es Python, que va en un hilo por el GIL) y los pools de memoria (las listas grandes ya se reutilizan entre cuadros).
+  - **Arreglo:** el juego lanzado desde el IDE podía quedarse congelado al arrancar. El hilo que lee las órdenes del IDE espera en la entrada estándar, y Python, al iniciarse, consulta esa entrada: en Windows esa consulta espera a la lectura. Ahora Python arranca antes que ese hilo.
+  - **Pendiente:** el tiempo de la GPU (timestamp queries), escenarios con tiles y texto, y `motor bench` en el CI con un margen amplio.
 
 ### Etapa 9+ — 3D y avanzado (6–12+ meses, opcional)
 - Render 3D: glTF, materiales PBR, sombras, iluminación, animación esquelética.

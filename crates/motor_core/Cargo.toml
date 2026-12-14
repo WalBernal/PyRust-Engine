@@ -11,6 +11,11 @@ publish.workspace = true
 log.workspace = true
 env_logger.workspace = true
 glam.workspace = true
+tracy-client = { workspace = true, optional = true }
+
+[features]
+# Envía las zonas del profiler a Tracy (https://github.com/wolfpld/tracy).
+tracy = ["dep:tracy-client"]
 
 [lints]
 workspace = true

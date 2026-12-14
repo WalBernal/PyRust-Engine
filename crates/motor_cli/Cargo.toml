@@ -21,9 +21,12 @@ crc32fast = "1.5.6"
 motor_python.workspace = true
 motor_ide.workspace = true
 motor_mcp.workspace = true
-
-[dev-dependencies]
+motor.workspace = true
 serde_json.workspace = true
+
+[features]
+# Envía las zonas del profiler a Tracy: cargo run --release -p motor_cli --features tracy
+tracy = ["motor/tracy"]
 
 [lints]
 workspace = true

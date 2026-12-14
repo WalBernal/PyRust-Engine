@@ -4,13 +4,13 @@ use std::fmt;
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
 
-use motor_core::Color;
-use motor_core::math::{Vec2, vec2};
+use motor_core::math::{Rect, Vec2, vec2};
+use motor_core::{Color, profile};
 use winit::event_loop::OwnedDisplayHandle;
 use winit::window::Window;
 
 use crate::atlas::{AtlasRegion, ShelfPacker};
-use crate::batch::{self, Batch, Instance, ResolvedQuad};
+use crate::batch::{self, Batch, Instance, QuadKey};
 use crate::camera::{Camera2D, screen_projection};
 use crate::draw::{
     Command, DrawList, FontId, QuadCmd, QuadSource, Space, TexRegion, TextCmd, TextureId,
@@ -120,6 +120,8 @@ pub struct FrameStats {
     pub quads: u32,
     /// Llamadas de dibujo a la GPU. Cuantas menos, mejor.
     pub draw_calls: u32,
+    /// Cuadriláteros que no se enviaron por caer fuera de la vista (*culling*).
+    pub culled: u32,
 }
 
 struct GpuTexture {
@@ -161,10 +163,13 @@ pub struct Renderer {
     atlas_full: bool,
 
     // Memoria reutilizada entre cuadros (evita reservar en cada cuadro).
-    quads: Vec<ResolvedQuad>,
+    keys: Vec<QuadKey>,
     instances: Vec<Instance>,
     batches: Vec<Batch>,
     glyphs: Vec<GlyphQuad>,
+    scratch: batch::Scratch,
+    /// Cuadriláteros descartados en el último cuadro por caer fuera de la vista.
+    culled: u32,
 
     screenshot: Option<PathBuf>,
     stats: FrameStats,
@@ -380,10 +385,12 @@ impl Renderer {
             white_uv: [0.0; 4],
             disk_uv: [0.0; 4],
             atlas_full: false,
-            quads: Vec::new(),
+            keys: Vec::new(),
             instances: Vec::new(),
             batches: Vec::new(),
             glyphs: Vec::new(),
+            scratch: batch::Scratch::default(),
+            culled: 0,
             screenshot: None,
             stats: FrameStats::default(),
         };
@@ -592,14 +599,38 @@ impl Renderer {
             .write_buffer(&self.globals_screen, 0, bytemuck::cast_slice(&screen));
 
         // 1. Órdenes → cuadriláteros → batches
-        self.resolve(list, camera.pixels_per_unit(viewport));
-        batch::build(&mut self.quads, &mut self.instances, &mut self.batches);
-        self.upload_instances();
+        {
+            let _z = profile::zone("GPU");
+            {
+                let _z = profile::zone("preparar");
+                let visible = camera.visible_size(viewport);
+                let views = Views {
+                    world: Rect::from_center_size(camera.position, visible),
+                    screen: Rect::from_corners(
+                        Vec2::ZERO,
+                        vec2(viewport.0 as f32, viewport.1 as f32),
+                    ),
+                };
+                self.resolve(list, camera.pixels_per_unit(viewport), views);
+            }
+            {
+                let _z = profile::zone("ordenar");
+                batch::build(
+                    &mut self.keys,
+                    &mut self.instances,
+                    &mut self.batches,
+                    &mut self.scratch,
+                );
+            }
+            let _z = profile::zone("subir");
+            self.upload_instances();
+        }
 
-        // 2. Imagen de la ventana en la que dibujar
+        // 2. Imagen de la ventana en la que dibujar (con vsync, aquí se espera a la pantalla)
         let Some(frame) = self.acquire_frame() else {
             return;
         };
+        let presenting = profile::zone("presentar");
         let view = frame.texture.create_view(&wgpu::TextureViewDescriptor {
             format: Some(self.view_format),
             ..Default::default()
@@ -644,6 +675,7 @@ impl Renderer {
             }
         }
         self.stats.quads = self.instances.len() as u32;
+        self.stats.culled = self.culled;
 
         let capture = self.prepare_capture(&mut encoder, &frame.texture);
 
@@ -651,6 +683,10 @@ impl Renderer {
         self.queue.submit([encoder.finish()]);
         self.window.pre_present_notify();
         self.queue.present(frame);
+        drop(presenting);
+        profile::counter("cuadriláteros", u64::from(self.stats.quads));
+        profile::counter("fuera de la vista", u64::from(self.culled));
+        profile::counter("llamadas de dibujo", u64::from(self.stats.draw_calls));
 
         if let Some(capture) = capture {
             match self.finish_capture(&capture) {
@@ -668,56 +704,55 @@ impl Renderer {
         }
     }
 
-    /// Convierte las órdenes de la lista en cuadriláteros resueltos.
-    fn resolve(&mut self, list: &DrawList, pixels_per_unit: f32) {
-        self.quads.clear();
-        for command in &list.commands {
-            match command {
-                Command::Quad(quad) => {
-                    if let Some(resolved) = self.resolve_quad(quad) {
-                        self.quads.push(resolved);
-                    }
-                }
-                Command::Text(text) => self.resolve_text(text, pixels_per_unit),
+    /// Convierte las órdenes de la lista en cuadriláteros (claves + instancias),
+    /// descartando los que caen fuera de la vista.
+    fn resolve(&mut self, list: &DrawList, pixels_per_unit: f32, views: Views) {
+        self.keys.clear();
+        self.instances.clear();
+        self.culled = 0;
+        let commands = &list.commands;
+        let mut start = 0;
+        while start < commands.len() {
+            if let Command::Text(text) = &commands[start] {
+                self.resolve_text(text, pixels_per_unit);
+                start += 1;
+                continue;
             }
+            // Un tramo de cuadriláteros seguidos (lo normal: casi todo).
+            let end = commands[start..]
+                .iter()
+                .position(|c| matches!(c, Command::Text(_)))
+                .map_or(commands.len(), |p| start + p);
+            self.resolve_quads(&commands[start..end], views);
+            start = end;
         }
     }
 
-    fn resolve_quad(&self, q: &QuadCmd) -> Option<ResolvedQuad> {
-        let (texture, mut uv, natural_size, size_scale) = match q.source {
-            QuadSource::Solid => (BUILTIN, self.white_uv, Vec2::ONE, 1.0),
-            QuadSource::Disk => (BUILTIN, self.disk_uv, Vec2::ONE, DISK_SCALE),
-            QuadSource::Texture(id, region) => {
-                let (w, h) = self.texture_size(id)?;
-                let (w, h) = (w as f32, h as f32);
-                let r = region.unwrap_or(TexRegion::new(0.0, 0.0, w, h));
-                let uv = [r.x / w, r.y / h, (r.x + r.w) / w, (r.y + r.h) / h];
-                (id, uv, vec2(r.w, r.h), 1.0)
-            }
+    /// Resuelve un tramo de cuadriláteros seguidos.
+    ///
+    /// (Se probó a repartirlo entre varios hilos: con 50 000 sprites no se
+    /// ganaba nada, porque lo que cuesta es escribir la memoria, no calcular.
+    /// Ver `docs/rendimiento.md`.)
+    fn resolve_quads(&mut self, run: &[Command], views: Views) {
+        let ctx = QuadContext {
+            textures: &self.textures,
+            white_uv: self.white_uv,
+            disk_uv: self.disk_uv,
+            views,
         };
-        if q.flip_x {
-            uv.swap(0, 2);
+        for command in run {
+            let Command::Quad(q) = command else {
+                continue;
+            };
+            match resolve_quad(q, &ctx) {
+                Resolved::Quad(key, instance) => {
+                    self.keys.push(key);
+                    self.instances.push(instance);
+                }
+                Resolved::Culled => self.culled += 1,
+                Resolved::Invalid => {}
+            }
         }
-        if q.flip_y {
-            uv.swap(1, 3);
-        }
-        if q.space == Space::Screen {
-            uv.swap(1, 3);
-        }
-        let size = q.size.unwrap_or(natural_size) * size_scale;
-        Some(ResolvedQuad {
-            space: q.space,
-            layer: q.layer,
-            texture,
-            instance: Instance {
-                position: q.position.to_array(),
-                size: size.to_array(),
-                anchor: shader_anchor(q.anchor.factors(), q.space),
-                rotation: q.rotation,
-                uv,
-                color: color_array(q.color),
-            },
-        })
     }
 
     fn resolve_text(&mut self, cmd: &TextCmd, pixels_per_unit: f32) {
@@ -772,18 +807,18 @@ impl Renderer {
                     (text.position + top_left).round()
                 }
             };
-            self.quads.push(ResolvedQuad {
+            self.keys.push(QuadKey {
                 space: cmd.space,
                 layer: cmd.layer,
                 texture: BUILTIN,
-                instance: Instance {
-                    position: position.to_array(),
-                    size: size.to_array(),
-                    anchor: [0.0, 0.0],
-                    rotation: 0.0,
-                    uv,
-                    color: color_array(text.color),
-                },
+            });
+            self.instances.push(Instance {
+                position: position.to_array(),
+                size: size.to_array(),
+                anchor: [0.0, 0.0],
+                rotation: 0.0,
+                uv,
+                color: color_array(text.color),
             });
         }
     }
@@ -1031,6 +1066,89 @@ impl Renderer {
             size: (width, height),
         }
     }
+}
+
+/// Lo que se ve en cada espacio: lo que cae fuera no se manda a la GPU.
+#[derive(Debug, Clone, Copy)]
+struct Views {
+    /// Rectángulo del mundo que muestra la cámara.
+    world: Rect,
+    /// La ventana, en píxeles.
+    screen: Rect,
+}
+
+/// Lo que hace falta para resolver un cuadrilátero (solo lectura).
+struct QuadContext<'a> {
+    textures: &'a [GpuTexture],
+    white_uv: [f32; 4],
+    disk_uv: [f32; 4],
+    views: Views,
+}
+
+enum Resolved {
+    Quad(QuadKey, Instance),
+    /// Fuera de la vista.
+    Culled,
+    /// Textura que no existe.
+    Invalid,
+}
+
+fn resolve_quad(q: &QuadCmd, ctx: &QuadContext<'_>) -> Resolved {
+    let (texture, mut uv, natural_size, size_scale) = match q.source {
+        QuadSource::Solid => (BUILTIN, ctx.white_uv, Vec2::ONE, 1.0),
+        QuadSource::Disk => (BUILTIN, ctx.disk_uv, Vec2::ONE, DISK_SCALE),
+        QuadSource::Texture(id, region) => {
+            let Some(t) = ctx.textures.get(id.0 as usize) else {
+                return Resolved::Invalid;
+            };
+            let (w, h) = (t.size.0 as f32, t.size.1 as f32);
+            let r = region.unwrap_or(TexRegion::new(0.0, 0.0, w, h));
+            let uv = [r.x / w, r.y / h, (r.x + r.w) / w, (r.y + r.h) / h];
+            (id, uv, vec2(r.w, r.h), 1.0)
+        }
+    };
+    let size = q.size.unwrap_or(natural_size) * size_scale;
+
+    // Culling: sea cual sea el anclaje y el giro, el cuadrilátero cabe en un
+    // círculo de radio igual a su diagonal alrededor de `position`.
+    let view = match q.space {
+        Space::World => ctx.views.world,
+        Space::Screen => ctx.views.screen,
+    };
+    let radius = size.length();
+    let p = q.position;
+    if p.x + radius < view.min.x
+        || p.x - radius > view.max.x
+        || p.y + radius < view.min.y
+        || p.y - radius > view.max.y
+    {
+        return Resolved::Culled;
+    }
+
+    if q.flip_x {
+        uv.swap(0, 2);
+    }
+    if q.flip_y {
+        uv.swap(1, 3);
+    }
+    if q.space == Space::Screen {
+        uv.swap(1, 3);
+    }
+    Resolved::Quad(
+        QuadKey {
+            space: q.space,
+            layer: q.layer,
+            texture,
+        },
+        Instance {
+            position: p.to_array(),
+            size: size.to_array(),
+            anchor: shader_anchor(q.anchor.factors(), q.space),
+            rotation: q.rotation,
+            uv,
+            color: color_array(q.color),
+        },
+    )
 }
 
 /// Copia de la imagen de la ventana pendiente de guardar.

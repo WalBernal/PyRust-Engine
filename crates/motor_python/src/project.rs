@@ -223,6 +223,17 @@ impl Project {
 /// Abre la ventana y ejecuta el proyecto hasta que se cierre.
 pub fn run_project(project: Project, hot_reload: bool) -> Result<(), RunError> {
     let config = project.app_config(hot_reload);
+    run_project_with(project, config)
+}
+
+/// Como [`run_project`], con una configuración ya preparada (por ejemplo,
+/// `project.app_config(true).with_profile(true)` para medir el rendimiento).
+pub fn run_project_with(project: Project, config: AppConfig) -> Result<(), RunError> {
+    // Python se arranca ya, antes de que el motor empiece a leer órdenes del
+    // IDE por la entrada estándar: al arrancar, Python consulta esa entrada y,
+    // en Windows, esa consulta espera a que termine una lectura en marcha (con
+    // el IDE, nunca). Si falla, el error se muestra al empezar el juego.
+    let _ = crate::init_python();
     motor_runtime::run(config, PythonGame::new(project))
 }
 

@@ -7,12 +7,14 @@
 //! motor export [carpeta]    el juego listo para otro ordenador, con Python incluido
 //! motor stubs [carpeta]     actualiza typings/motor.pyi (autocompletado)
 //! motor mcp [carpeta]       servidor MCP para agentes de IA
+//! motor bench               pruebas de rendimiento reproducibles
 //! ```
 //!
 //! Hay dos ejecutables con las mismas órdenes: `motor` (de consola) y
 //! `motor-ide` (de ventana: sin argumentos abre el IDE, o el juego si es un
 //! juego exportado).
 
+pub mod bench;
 pub mod export;
 pub mod templates;
 mod zip;
@@ -22,7 +24,7 @@ use std::process::ExitCode;
 use std::sync::Arc;
 
 use motor_ide::{IdeOptions, TemplateInfo, run_ide};
-use motor_python::{PROJECT_FILE, Project, STUB, run_project};
+use motor_python::{PROJECT_FILE, Project, STUB, run_project, run_project_with};
 
 use crate::export::{ExportOptions, exported_game};
 
@@ -39,6 +41,7 @@ Uso:
   motor run [carpeta] [opciones]  ejecuta un proyecto (por defecto, la carpeta actual)
       --escena <ruta>             empieza en otra escena (\"escenas/nivel2.json\")
       --sin-recarga               no recargar al guardar archivos
+      --perfil                    al cerrar, cuánto tardó cada parte (también: F3 en el juego)
   motor export [carpeta] [opciones]
                                   prepara el juego para jugarlo en otro ordenador,
                                   con Python incluido (no hay que instalar nada)
@@ -52,11 +55,18 @@ Uso:
   motor stubs [carpeta]           actualiza typings/motor.pyi (autocompletado de VS Code)
   motor mcp [carpeta]             servidor MCP: un agente de IA (Claude Code, Gemini CLI...)
                                   lee, cambia, ejecuta y comprueba el juego
+  motor bench [escenarios] [opciones]
+                                  pruebas de rendimiento reproducibles del motor
+                                  (sprites, entidades, scripts, fisica; por defecto, todas)
+      --segundos <n>              segundos de medida de cada una (5)
+      --cantidad <n>              cuántos sprites, entidades o cuerpos
+      --detalle                   el tiempo de cada parte del cuadro
+      --json <archivo>            guarda los resultados
   motor --version                 muestra la versión
 
 Mientras el juego corre, guarda un script, una imagen o una escena y el cambio
 se aplica al momento. Si un script falla, el juego se detiene y muestra el
-error. F5 reinicia la escena.";
+error. F5 reinicia la escena y F3 muestra el rendimiento.";
 
 /// Archivos de la plantilla de `motor new`: (ruta, contenido).
 const TEMPLATE: &[(&str, &[u8])] = &[
@@ -165,8 +175,11 @@ fn dispatch(args: &[String]) -> Result<(), String> {
         Some("mcp") => cmd_mcp(&args[1..]),
         Some("export" | "exportar") => cmd_export(&args[1..]),
         Some("empaquetar" | "package") => cmd_package(&args[1..]),
+        Some("bench" | "medir") => cmd_bench(&args[1..]),
         // Interno: lo usa `motor mcp` para ejecutar el juego sin ventana.
         Some("__ejecutar") => motor_mcp::child_main(),
+        // Interno: `motor bench` ejecuta cada escenario con ventana en otro proceso.
+        Some("__bench") => bench::child_main(&args[1..]),
         Some(other) => Err(format!(
             "orden desconocida: '{other}'. Escribe `motor --help` para ver las órdenes"
         )),
@@ -404,10 +417,41 @@ fn prepare_ide_project(dir: PathBuf) -> Result<PathBuf, String> {
     Ok(dir)
 }
 
+fn cmd_bench(args: &[String]) -> Result<(), String> {
+    let mut options = bench::BenchOptions::default();
+    let mut it = args.iter();
+    while let Some(arg) = it.next() {
+        match arg.as_str() {
+            "--segundos" | "--seconds" => {
+                let value = it.next().ok_or("--segundos necesita un número")?;
+                options.seconds = value
+                    .parse()
+                    .map_err(|_| format!("--segundos: «{value}» no es un número"))?;
+            }
+            "--cantidad" | "--count" => {
+                let value = it.next().ok_or("--cantidad necesita un número")?;
+                options.count = Some(
+                    value
+                        .parse()
+                        .map_err(|_| format!("--cantidad: «{value}» no es un número entero"))?,
+                );
+            }
+            "--json" => {
+                options.json = Some(PathBuf::from(it.next().ok_or("--json necesita una ruta")?));
+            }
+            "--detalle" | "--detail" => options.detail = true,
+            flag if flag.starts_with('-') => return Err(format!("opción desconocida: {flag}")),
+            scenario => options.scenarios.push(scenario.to_owned()),
+        }
+    }
+    bench::run(&options).map(|_| ())
+}
+
 fn cmd_run(args: &[String]) -> Result<(), String> {
     let mut dir = None;
     let mut scene = None;
     let mut hot_reload = true;
+    let mut profile = false;
     let mut it = args.iter();
     while let Some(arg) = it.next() {
         match arg.as_str() {
@@ -415,6 +459,7 @@ fn cmd_run(args: &[String]) -> Result<(), String> {
                 scene = Some(it.next().ok_or("--escena necesita una ruta")?.clone());
             }
             "--sin-recarga" | "--no-reload" => hot_reload = false,
+            "--perfil" | "--profile" => profile = true,
             flag if flag.starts_with('-') => return Err(format!("opción desconocida: {flag}")),
             path if dir.is_none() => dir = Some(PathBuf::from(path)),
             extra => return Err(format!("sobra el argumento '{extra}'")),
@@ -426,7 +471,8 @@ fn cmd_run(args: &[String]) -> Result<(), String> {
         project.scene = s;
     }
     refresh_stub(&project.root);
-    run_project(project, hot_reload).map_err(|e| e.to_string())
+    let config = project.app_config(hot_reload).with_profile(profile);
+    run_project_with(project, config).map_err(|e| e.to_string())
 }
 
 fn cmd_mcp(args: &[String]) -> Result<(), String> {

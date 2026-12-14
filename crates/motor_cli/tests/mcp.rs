@@ -178,6 +178,12 @@ fn un_agente_crea_un_enemigo_que_patrulla() {
     assert!(*xs.last().unwrap() < max - 30.0, "no volvió: {xs:?}");
     assert!(report.contains("\"vueltas\":1"), "{report}");
 
+    // ¿Cuánto tarda? El agente ve el tiempo de cada parte y de cada script.
+    let perf = mcp.ok("medir_rendimiento", json!({ "segundos": 1 }));
+    assert!(perf.contains("ms por cuadro"), "{perf}");
+    assert!(perf.contains("Scripts más lentos"), "{perf}");
+    assert!(perf.contains("Guardia.on_"), "{perf}");
+
     // Un error de ejecución se ve con archivo, línea y pista.
     mcp.ok(
         "escribir_archivo",

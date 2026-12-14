@@ -25,11 +25,24 @@ Diseño y roadmap completos: [docs/documento-de-diseno.md](docs/documento-de-dis
 |---|---|
 | ![Plataformas](docs/img/plataformas.png) | ![Plataformas de noche](docs/img/plataformas_noche.png) |
 
-| Pong | Breakout | 50 000 sprites a ~600 FPS |
+| Pong | Breakout | 50 000 sprites a ~700 FPS |
 |---|---|---|
 | ![Pong](docs/img/pong.png) | ![Breakout](docs/img/breakout.png) | ![Sprites](docs/img/sprites.jpg) |
 
 ## Estado
+
+### Etapa 8 — Optimización ✅
+
+- **Profiler propio por zonas**: **F3** en cualquier juego muestra los FPS y lo que tarda cada parte del cuadro (lógica, física, cada clase de script con sus entidades, dibujo, GPU), con contadores de entidades, cuadriláteros y llamadas de dibujo. `motor run mi_juego --perfil` da el resumen de toda la partida al cerrar. Compilado con `--features tracy`, las mismas zonas se ven en el visor [Tracy](https://github.com/wolfpld/tracy).
+- **Panel «Rendimiento» en el IDE** (botón de la gráfica): FPS, gráfica del último minuto y las zonas del juego en marcha.
+- **`motor bench`**: cuatro escenarios reproducibles (`sprites`, `entidades`, `scripts`, `fisica`) con tabla o JSON para comparar versiones.
+- **Más rápido**: 50 000 entidades con sprite pasan de 104 a 655 FPS y 50 000 sprites de `ctx.draw`, de 589 a 728 FPS. Los cambios: transformaciones sin `HashMap`, descartar lo que queda fuera de cámara y ordenar sin mover las instancias. La meta del diseño (50 000 sprites a 60 FPS) se cumple con mucho margen. El paralelismo (rayon, física de rapier en varios hilos) se midió y se descartó porque iba más lento.
+- **`medir_rendimiento`** (MCP): el agente ve qué parte y qué script tardan más, con pistas.
+- **Arreglo**: con el IDE, el juego podía quedarse congelado al arrancar. Python, al iniciarse, esperaba a que terminara la lectura de órdenes del IDE, que no termina nunca. Ahora Python arranca antes.
+
+![Panel de rendimiento del IDE](docs/img/ide_rendimiento.png)
+
+Detalles, método y números por parte del cuadro: [docs/rendimiento.md](docs/rendimiento.md).
 
 ### Etapa 7 — Exportación y clase ✅
 
@@ -145,6 +158,7 @@ En el IDE, pulsa **▶ Ejecutar** (F5) y edita `scripts/jugador.py` con el juego
 | B, E, G, I, L, R | Sprites: lápiz, goma, relleno, cuentagotas, línea, rectángulo |
 | V | Mapas: mover entidades (Supr las borra) |
 | Ctrl+Z / Ctrl+Y | Deshacer / rehacer (sprites y mapas) |
+| F3 (en la ventana del juego) | Panel de rendimiento: FPS y lo que tarda cada parte |
 
 Sin el IDE también se puede: `motor new mi_juego` crea el proyecto, `motor run mi_juego` lo ejecuta y cualquier editor sirve (VS Code tiene autocompletado gracias a `typings/`).
 
@@ -234,6 +248,7 @@ Prueba a pedirle: «crea un enemigo que patrulle entre dos puntos y comprueba qu
 | `info_proyecto`, `referencia_api`, `leer_archivo`, `ver_escena` | Conocer el proyecto, la API de Python y los formatos JSON |
 | `revisar_proyecto` | La misma revisión que hace el IDE antes de ejecutar |
 | `ejecutar_juego`, `captura` | Ejecutar sin ventana (con teclas simuladas) y ver una imagen |
+| `medir_rendimiento` | Cuánto tarda cada parte del cuadro y cada script, con pistas |
 | `escribir_archivo`, `crear_script`, `crear_escena` | Crear y cambiar archivos (se revisan al guardarlos) |
 | `pintar_mapa`, `editar_leyenda`, `colocar_entidad`, `editar_entidad`, `quitar_entidad` | Editar escenas |
 | `historial_cambios`, `deshacer_cambio` | Ver y deshacer los cambios del agente |

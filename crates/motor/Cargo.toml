@@ -16,5 +16,9 @@ motor_audio.workspace = true
 serde.workspace = true
 serde_json.workspace = true
 
+[features]
+# Envía las zonas del profiler a Tracy (https://github.com/wolfpld/tracy).
+tracy = ["motor_core/tracy"]
+
 [lints]
 workspace = true

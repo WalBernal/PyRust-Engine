@@ -108,6 +108,19 @@ fn defs() -> Vec<ToolDef> {
             writes: false,
         },
         ToolDef {
+            name: "medir_rendimiento",
+            title: "Medir el rendimiento (sin ventana)",
+            description: "Ejecuta el juego sin ventana como ejecutar_juego y mide cuánto tarda cada parte del cuadro: lógica, física, cada clase de script (con cuántas entidades la usan) y el dibujo. Devuelve la media y el peor cuadro, los scripts más lentos y pistas. Úsala cuando el juego vaya lento o antes de poner muchas entidades con script. La GPU no se mide (para eso, F3 dentro del juego).",
+            schema: json!({ "type": "object", "properties": {
+                "segundos": { "type": "number", "minimum": 0.5, "maximum": 60, "description": "Segundos de juego (por defecto 5)." },
+                "escena": scene_arg(),
+                "teclas": { "type": "array", "description": "Teclas pulsadas durante un intervalo (como en ejecutar_juego).", "items": { "type": "object", "required": ["tecla"], "properties": {
+                    "tecla": { "type": "string" },
+                    "desde": { "type": "number" },
+                    "hasta": { "type": "number" } } } } } }),
+            writes: false,
+        },
+        ToolDef {
             name: "captura",
             title: "Captura de pantalla",
             description: "Abre el juego con ventana un momento y devuelve una captura (PNG) a los segundos indicados. Necesita pantalla y tarjeta gráfica; para comprobar lógica usa ejecutar_juego, que es más rápido.",
@@ -380,12 +393,15 @@ impl Tools {
                  escribe y avisa de los errores; corrígelos antes de seguir. Pon un «motivo» corto.\n\
                  4. Comprueba SIEMPRE el resultado con ejecutar_juego (sin ventana: simula teclas, sigue \
                  entidades y devuelve errores, print() y el estado final). captura devuelve una imagen.\n\
+                 Si el juego va lento (o vas a poner muchas entidades con script), medir_rendimiento dice \
+                 qué parte y qué script tardan más.\n\
                  Cada cambio queda en el historial: la persona lo ve en el IDE y puede deshacerlo \
                  (también deshacer_cambio). No borres ni rehagas lo que no te pidan.\n",
             );
         } else {
             out.push_str(
-                "3. Para diagnosticar, revisar_proyecto y ejecutar_juego (errores, print() y estado final).\n",
+                "3. Para diagnosticar, revisar_proyecto y ejecutar_juego (errores, print() y estado final); \
+                 si va lento, medir_rendimiento.\n",
             );
         }
         out.push_str(
@@ -470,6 +486,7 @@ impl Tools {
                 text(scenes::describe(&rel, &value, &start))
             }
             "ejecutar_juego" => self.run_game(args),
+            "medir_rendimiento" => self.measure(args),
             "captura" => {
                 let scene = match arg(args, "escena") {
                     Some(s) => Some(clean_rel(s)?),
@@ -728,6 +745,28 @@ impl Tools {
             );
         }
         text(out)
+    }
+
+    fn measure(&self, args: &Value) -> Result<Out, String> {
+        let mut args = if args.is_object() {
+            args.clone()
+        } else {
+            json!({})
+        };
+        if let Some(map) = args.as_object_mut() {
+            map.insert("perfil".to_owned(), Value::Bool(true));
+            map.entry("segundos").or_insert(json!(5.0));
+        }
+        let request = RunRequest::from_args(&self.root, &args)?;
+        if let Some(scene) = &request.scene {
+            clean_rel(scene)?;
+            if !full(&self.root, scene).is_file() {
+                return Err(format!("no existe la escena {scene}"));
+            }
+        }
+        let timeout = Duration::from_secs_f32(20.0 + request.seconds * 3.0);
+        let report = run_child(&self.motor_exe, &request, timeout)?;
+        text(crate::run::format_performance(&report))
     }
 
     // --- Escritura --------------------------------------------------------------------

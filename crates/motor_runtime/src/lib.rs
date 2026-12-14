@@ -7,9 +7,11 @@ mod assets;
 mod context;
 mod game;
 pub mod input;
+mod stats;
 
 pub use app::{
-    AppConfig, CONTROL_ENV, Headless, RunError, SCREENSHOT_ENV, SCREENSHOT_FRAME_ENV, run,
+    AppConfig, CONTROL_ENV, Headless, PROFILE_LINE_PREFIX, RunError, SCREENSHOT_ENV,
+    SCREENSHOT_FRAME_ENV, run,
 };
 pub use assets::{AssetError, Assets};
 pub use context::Context;

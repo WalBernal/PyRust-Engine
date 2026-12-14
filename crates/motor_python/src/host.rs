@@ -9,9 +9,11 @@ use std::cell::{Cell, RefCell};
 use std::collections::HashMap;
 use std::ffi::CString;
 use std::path::Path;
+use std::sync::Arc;
 
 use motor_core::Color;
 use motor_core::math::{Vec2, vec2};
+use motor_core::profile;
 use motor_render::{Anchor, Space, Text};
 use motor_runtime::{Context, Game, KeyCode};
 use motor_scene::{Entity, GlobalTransform, Physics, Transform};
@@ -92,6 +94,13 @@ fn hooks_of(py: Python<'_>, cls: &Bound<'_, PyAny>) -> PyResult<u32> {
     motor(py)?.call_method1("_hooks", (cls,))?.extract()
 }
 
+/// Nombre de una clase de Python (para el profiler).
+fn class_name(cls: &Bound<'_, PyAny>) -> Arc<str> {
+    cls.getattr("__name__")
+        .and_then(|n| n.extract::<String>())
+        .map_or_else(|_| Arc::from("Script"), Arc::from)
+}
+
 /// Crea la instancia de un script para `entity` y llama a su `on_start`.
 pub(crate) fn attach_script(
     py: Python<'_>,
@@ -111,6 +120,7 @@ pub(crate) fn attach_script(
     };
     let obj = m.call_method1("_create", (&cls, PyEntity::new(entity), fields))?;
     let hooks = hooks_of(py, &cls)?;
+    let class_name = class_name(&cls);
     let obj_ref = obj.clone().unbind();
     with_ctx(|ctx| {
         if !is_alive(ctx, entity) {
@@ -127,6 +137,7 @@ pub(crate) fn attach_script(
                 obj: obj_ref,
                 hooks,
                 started: false,
+                class_name,
             },
         );
         Ok(())
@@ -167,6 +178,7 @@ pub(crate) fn instantiate_pending(py: Python<'_>) -> PyResult<()> {
     if pending.is_empty() {
         return Ok(());
     }
+    let _z = profile::zone("crear scripts");
     let m = motor(py)?;
     let mut created = Vec::new();
     for (entity, spec) in pending {
@@ -183,6 +195,7 @@ pub(crate) fn instantiate_pending(py: Python<'_>) -> PyResult<()> {
         }
         let obj = m.call_method1("_create", (&cls, PyEntity::new(entity), fields))?;
         let hooks = hooks_of(py, &cls)?;
+        let class_name = class_name(&cls);
         let obj = obj.unbind();
         with_ctx(|ctx| {
             let _ = ctx.world.remove_one::<ScriptSpec>(entity);
@@ -192,6 +205,7 @@ pub(crate) fn instantiate_pending(py: Python<'_>) -> PyResult<()> {
                     obj,
                     hooks,
                     started: false,
+                    class_name,
                 },
             );
         })?;
@@ -203,18 +217,22 @@ pub(crate) fn instantiate_pending(py: Python<'_>) -> PyResult<()> {
     Ok(())
 }
 
-/// Scripts vivos que tienen alguno de los `wanted` métodos, ordenados.
-fn scripts_with(py: Python<'_>, wanted: u32) -> PyResult<Vec<(Entity, Py<PyAny>)>> {
+/// Un script vivo: su entidad, la instancia de Python y el nombre de su clase.
+type LiveScript = (Entity, Py<PyAny>, Arc<str>);
+
+/// Scripts vivos que tienen alguno de los `wanted` métodos, ordenados,
+/// con el nombre de su clase.
+fn scripts_with(py: Python<'_>, wanted: u32) -> PyResult<Vec<LiveScript>> {
     with_ctx(|ctx| {
-        let mut list: Vec<(Entity, Py<PyAny>)> = ctx
+        let mut list: Vec<LiveScript> = ctx
             .world
             .query::<(Entity, &ScriptInstance)>()
             .without::<&Doomed>()
             .iter()
             .filter(|(_, s)| s.hooks & wanted != 0 && s.started)
-            .map(|(e, s)| (e, s.obj.clone_ref(py)))
+            .map(|(e, s)| (e, s.obj.clone_ref(py), s.class_name.clone()))
             .collect();
-        list.sort_by_key(|(e, _)| e.id());
+        list.sort_by_key(|(e, _, _)| e.id());
         list
     })
 }
@@ -229,9 +247,10 @@ fn collision_events(py: Python<'_>) -> PyResult<()> {
     if watchers.is_empty() {
         return Ok(());
     }
+    let _z = profile::zone("colisiones");
     let mut events: Vec<(Entity, Py<PyAny>, &'static str, Entity)> = Vec::new();
     with_ctx(|ctx| {
-        for (entity, obj) in &watchers {
+        for (entity, obj, _) in &watchers {
             let now: Vec<Entity> = ctx
                 .physics
                 .touching(*entity)
@@ -281,6 +300,7 @@ fn flush_doomed(py: Python<'_>) -> PyResult<()> {
         if doomed.is_empty() {
             break;
         }
+        let _z = profile::zone("destruir");
         let (all, callbacks) = with_ctx(|ctx| {
             let mut all = Vec::new();
             for e in doomed {
@@ -329,9 +349,14 @@ fn fixed_phase(py: Python<'_>, dt: f32) -> PyResult<()> {
 
     instantiate_pending(py)?;
     collision_events(py)?;
-    for (entity, obj) in scripts_with(py, hooks::FIXED_UPDATE)? {
-        if alive(entity)? {
-            obj.call_method1(py, "on_fixed_update", (dt,))?;
+    let scripts = scripts_with(py, hooks::FIXED_UPDATE)?;
+    if !scripts.is_empty() {
+        let _z = profile::zone("on_fixed_update");
+        for (entity, obj, name) in scripts {
+            if alive(entity)? {
+                let _z = profile::zone_named(&name);
+                obj.call_method1(py, "on_fixed_update", (dt,))?;
+            }
         }
     }
     flush_doomed(py)
@@ -340,9 +365,14 @@ fn fixed_phase(py: Python<'_>, dt: f32) -> PyResult<()> {
 /// Cuadro: `on_update` y destrucciones.
 fn update_phase(py: Python<'_>, dt: f32) -> PyResult<()> {
     instantiate_pending(py)?;
-    for (entity, obj) in scripts_with(py, hooks::UPDATE)? {
-        if alive(entity)? {
-            obj.call_method1(py, "on_update", (dt,))?;
+    let scripts = scripts_with(py, hooks::UPDATE)?;
+    if !scripts.is_empty() {
+        let _z = profile::zone("on_update");
+        for (entity, obj, name) in scripts {
+            if alive(entity)? {
+                let _z = profile::zone_named(&name);
+                obj.call_method1(py, "on_update", (dt,))?;
+            }
         }
     }
     flush_doomed(py)
@@ -367,7 +397,7 @@ impl From<PyErr> for Failure {
 /// Borra el mundo y carga `path` (relativa a la carpeta del proyecto).
 fn load_scene_now(py: Python<'_>, path: &str, background: Color) -> Result<(), Failure> {
     // Avisar a los scripts que se van.
-    for (_, obj) in scripts_with(py, hooks::DESTROY)? {
+    for (_, obj, _) in scripts_with(py, hooks::DESTROY)? {
         obj.call_method0(py, "on_destroy")?;
     }
     PENDING_FIELDS.with_borrow_mut(HashMap::clear);
@@ -520,14 +550,16 @@ impl PythonGame {
             let m = motor(py)?;
             m.call_method0("_unload_user_modules")?;
             let scripts = scripts_with(py, u32::MAX)?;
-            for (entity, obj) in scripts {
+            for (entity, obj, _) in scripts {
                 let swapped: bool = m.call_method1("_swap_class", (&obj,))?.extract()?;
                 if swapped {
                     let cls = obj.bind(py).get_type();
                     let hooks = hooks_of(py, cls.as_any())?;
+                    let name = class_name(cls.as_any());
                     with_ctx(|ctx| {
                         if let Ok(mut s) = ctx.world.get::<&mut ScriptInstance>(entity) {
                             s.hooks = hooks;
+                            s.class_name = name;
                         }
                     })?;
                 }

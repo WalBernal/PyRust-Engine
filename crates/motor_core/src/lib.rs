@@ -1,5 +1,5 @@
 //! Núcleo de Motor: tipos básicos que comparten todos los módulos
-//! (tiempo, color y logging).
+//! (tiempo, color, logging y profiler).
 //!
 //! Este crate **no** depende de ventanas ni de la GPU, así que todo lo que hay
 //! aquí se puede probar con `cargo test` sin pantalla.
@@ -7,6 +7,7 @@
 pub mod color;
 pub mod logging;
 pub mod math;
+pub mod profile;
 pub mod time;
 
 pub use color::Color;

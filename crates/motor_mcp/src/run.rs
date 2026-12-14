@@ -49,6 +49,8 @@ pub struct RunRequest {
     pub follow: Vec<String>,
     /// Cada cuántos segundos se apuntan sus posiciones.
     pub every: f32,
+    /// Medir cuánto tarda cada parte del cuadro (y cada script).
+    pub profile: bool,
 }
 
 fn num(v: &Value, key: &str) -> Option<f32> {
@@ -103,6 +105,7 @@ impl RunRequest {
             keys,
             follow,
             every: num(args, "cada").unwrap_or(0.5).max(1.0 / FPS),
+            profile: args.get("perfil").and_then(Value::as_bool).unwrap_or(false),
         })
     }
 
@@ -114,6 +117,7 @@ impl RunRequest {
             "teclas": self.keys.iter().map(|k| json!({ "tecla": k.key, "desde": k.from, "hasta": k.to })).collect::<Vec<_>>(),
             "seguir": self.follow,
             "cada": self.every,
+            "perfil": self.profile,
         })
     }
 
@@ -193,6 +197,8 @@ pub fn run_in_process(request: &RunRequest) -> Result<Value, String> {
     motor_python::take_prints();
 
     sim.start();
+    // Se mide desde aquí: la carga de la escena no cuenta.
+    motor_core::profile::set_enabled(request.profile);
     collect(0.0, &mut events);
     let dt = 1.0 / FPS;
     let frames = (request.seconds * FPS).round().max(1.0) as u32;
@@ -247,8 +253,16 @@ pub fn run_in_process(request: &RunRequest) -> Result<Value, String> {
             })
         })
         .collect();
+    let performance = if request.profile {
+        let summary = motor_core::profile::summary();
+        motor_core::profile::set_enabled(false);
+        serde_json::from_str(&summary.to_json()).unwrap_or(Value::Null)
+    } else {
+        Value::Null
+    };
     Ok(json!({
         "ok": failed_at.is_none(),
+        "rendimiento": performance,
         "segundos": round2(elapsed),
         "fallo_en": failed_at.map(round2),
         "error": sim.game.error(),
@@ -466,6 +480,134 @@ pub fn format_report(report: &Value, request: &RunRequest) -> String {
     }
     if entities.len() > 60 {
         out.push_str(&format!("  ... y {} más\n", entities.len() - 60));
+    }
+    out
+}
+
+/// Presupuesto de un cuadro a 60 FPS (ms).
+const BUDGET_MS: f64 = 1000.0 / 60.0;
+
+/// El informe de rendimiento en texto, para el agente: cuánto tarda cada
+/// parte y qué scripts son los más lentos.
+pub fn format_performance(report: &Value) -> String {
+    let perf = &report["rendimiento"];
+    let mut out = String::new();
+    if report.get("ok").and_then(Value::as_bool) == Some(false) {
+        let at = report["fallo_en"].as_f64().unwrap_or(0.0);
+        out.push_str(&format!(
+            "❌ El juego falló a los {at:.2} s: lo medido es solo hasta ahí.\n"
+        ));
+        if let Some(e) = report["error"].as_str() {
+            out.push_str(&format!("\n{e}\n\n"));
+        }
+    }
+    let frames = perf["cuadros"].as_u64().unwrap_or(0);
+    if frames == 0 {
+        out.push_str("No se llegó a medir ningún cuadro.\n");
+        return out;
+    }
+    let frame_ms = perf["cuadro_ms"].as_f64().unwrap_or(0.0);
+    let worst = perf["peor_cuadro_ms"].as_f64().unwrap_or(0.0);
+    out.push_str(&format!(
+        "Rendimiento de la lógica y los scripts ({frames} cuadros sin ventana; la GPU no se mide aquí):\n\
+         - Media: {frame_ms:.2} ms por cuadro ({:.0} % del presupuesto de {BUDGET_MS:.1} ms para 60 FPS).\n\
+         - Peor cuadro: {worst:.2} ms.\n",
+        frame_ms / BUDGET_MS * 100.0
+    ));
+    let zones: Vec<&Value> = perf["zonas"].as_array().into_iter().flatten().collect();
+    out.push_str("\nTiempo por parte (ms por cuadro, media / peor; ×N = veces por cuadro):\n");
+    for z in zones
+        .iter()
+        .filter(|z| z["nivel"].as_u64().unwrap_or(0) <= 4)
+    {
+        let depth = z["nivel"].as_u64().unwrap_or(0) as usize;
+        let calls = z["veces"].as_f64().unwrap_or(0.0);
+        let times = if calls >= 1.5 {
+            format!(" ×{calls:.0}")
+        } else {
+            String::new()
+        };
+        out.push_str(&format!(
+            "  {}{}{times}: {:.3} / {:.3}\n",
+            "  ".repeat(depth),
+            z["nombre"].as_str().unwrap_or("?"),
+            z["media_ms"].as_f64().unwrap_or(0.0),
+            z["peor_ms"].as_f64().unwrap_or(0.0)
+        ));
+    }
+
+    // Scripts: las zonas que cuelgan de on_update / on_fixed_update son clases.
+    let mut scripts: Vec<(String, f64, f64, f64)> = Vec::new();
+    for (i, z) in zones.iter().enumerate() {
+        let name = z["nombre"].as_str().unwrap_or("");
+        if name != "on_update" && name != "on_fixed_update" {
+            continue;
+        }
+        let depth = z["nivel"].as_u64().unwrap_or(0);
+        for c in zones[i + 1..]
+            .iter()
+            .take_while(|c| c["nivel"].as_u64().unwrap_or(0) > depth)
+            .filter(|c| c["nivel"].as_u64().unwrap_or(0) == depth + 1)
+        {
+            let class = c["nombre"].as_str().unwrap_or("?");
+            let label = format!("{class}.{name}");
+            scripts.push((
+                label,
+                c["media_ms"].as_f64().unwrap_or(0.0),
+                c["peor_ms"].as_f64().unwrap_or(0.0),
+                c["veces"].as_f64().unwrap_or(0.0),
+            ));
+        }
+    }
+    scripts.sort_by(|a, b| b.1.total_cmp(&a.1));
+    if !scripts.is_empty() {
+        out.push_str("\nScripts más lentos (ms por cuadro, todas sus entidades juntas):\n");
+        for (label, avg, max, calls) in scripts.iter().take(8) {
+            let each = if *calls > 0.0 {
+                avg / calls * 1000.0
+            } else {
+                0.0
+            };
+            let count = if (*calls - 1.0).abs() < 0.05 {
+                "1 entidad".to_owned()
+            } else {
+                format!("{calls:.0} entidades")
+            };
+            out.push_str(&format!(
+                "  - {label}: {avg:.3} ms (peor {max:.3}) · {count} · {each:.1} µs cada una\n"
+            ));
+        }
+    }
+    if let Some(counters) = perf["contadores"].as_object().filter(|c| !c.is_empty()) {
+        let parts: Vec<String> = counters.iter().map(|(k, v)| format!("{k}: {v}")).collect();
+        out.push_str(&format!("\nAl final: {}.\n", parts.join(" · ")));
+    }
+
+    // Pistas.
+    let mut hints = Vec::new();
+    if frame_ms > BUDGET_MS * 0.5 {
+        hints.push(
+            "La lógica ya usa más de la mitad del cuadro: con la GPU encima puede no llegar a 60 FPS.",
+        );
+    }
+    if scripts.first().is_some_and(|s| s.1 > BUDGET_MS * 0.25) {
+        hints.push(
+            "Un script se lleva mucho tiempo: busca bucles sobre muchas entidades en cada \
+             on_update (por ejemplo Scene.find_all dentro de on_update) y guarda el resultado \
+             en on_start, o haz el trabajo cada pocos cuadros.",
+        );
+    }
+    if worst > frame_ms * 4.0 && worst > 8.0 {
+        hints.push(
+            "Hay cuadros sueltos mucho más lentos que la media (tirones): mira qué pasa en ese \
+             momento (cargar una escena, crear muchas entidades de golpe...).",
+        );
+    }
+    if !hints.is_empty() {
+        out.push_str("\nPistas:\n");
+        for h in hints {
+            out.push_str(&format!("  - {h}\n"));
+        }
     }
     out
 }

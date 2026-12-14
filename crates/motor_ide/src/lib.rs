@@ -27,6 +27,7 @@ mod icons;
 pub mod journal;
 pub mod json_fmt;
 mod maps;
+mod perf;
 mod pixels;
 pub mod project;
 mod runner;
