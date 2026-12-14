@@ -488,7 +488,10 @@ impl PythonGame {
         ctx: &mut Context,
         f: impl FnOnce(Python<'_>) -> Result<(), Failure>,
     ) -> bool {
-        let result = enter(ctx, || Python::attach(f));
+        let result = {
+            let _watch = crate::watchdog::Watch::start();
+            enter(ctx, || Python::attach(f))
+        };
         match result {
             Ok(()) => true,
             Err(e) => {
@@ -704,7 +707,18 @@ impl Game for PythonGame {
             self.fail(ctx, Failure::Python(e));
             return;
         }
-        let ok = Python::attach(|py| set_project_root(py, &root));
+        let limit = self.project.time_limit();
+        let modules = self
+            .project
+            .classroom
+            .as_ref()
+            .and_then(|c| c.modules.clone());
+        let ok = Python::attach(|py| {
+            set_project_root(py, &root)?;
+            crate::watchdog::configure(py, limit)?;
+            motor(py)?.call_method1("_set_allowed_modules", (modules,))?;
+            Ok::<(), PyErr>(())
+        });
         if let Err(e) = ok {
             self.fail(ctx, Failure::Python(e));
             return;

@@ -86,6 +86,8 @@ pub enum Icon {
     Check,
     /// Asistente de IA (destellos).
     Sparkle,
+    /// Exportar (flecha que sale de una bandeja).
+    Export,
 }
 
 /// Dibuja `icon` dentro de `rect`.
@@ -469,6 +471,17 @@ pub fn paint(painter: &egui::Painter, rect: Rect, icon: Icon, color: Color32) {
             };
             shapes.extend(star(6.5, 9.0, 6.0, 1.6));
             shapes.extend(star(12.5, 3.5, 3.0, 0.9));
+        }
+        Icon::Export => {
+            shapes.push(Shape::line(
+                vec![p(2.0, 9.0), p(2.0, 14.0), p(14.0, 14.0), p(14.0, 9.0)],
+                stroke,
+            ));
+            shapes.push(line(p(8.0, 2.0), p(8.0, 10.5)));
+            shapes.push(Shape::line(
+                vec![p(4.5, 5.5), p(8.0, 2.0), p(11.5, 5.5)],
+                stroke,
+            ));
         }
     }
     painter.extend(shapes);

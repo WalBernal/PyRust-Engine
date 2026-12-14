@@ -5,6 +5,10 @@ Núcleo en **Rust**, renderizado con **wgpu** (Vulkan / DirectX 12 / Metal / Web
 
 Diseño y roadmap completos: [docs/documento-de-diseno.md](docs/documento-de-diseno.md).
 
+| Plantilla «interfaz» (Etapa 7): menú con `UI` | Plantilla «enemigos»: guardias que patrullan y te ven |
+|---|---|
+| ![Plantilla interfaz](docs/img/plantilla_interfaz.png) | ![Plantilla enemigos](docs/img/plantilla_enemigos.png) |
+
 | IDE: bienvenida (Etapa 5) | Código: error marcado antes de ejecutar | Mapas, tema claro |
 |---|---|---|
 | ![IDE: bienvenida](docs/img/ide_bienvenida.png) | ![IDE: código](docs/img/ide_codigo.png) | ![IDE: tema claro](docs/img/ide_claro.png) |
@@ -26,6 +30,16 @@ Diseño y roadmap completos: [docs/documento-de-diseno.md](docs/documento-de-dis
 | ![Pong](docs/img/pong.png) | ![Breakout](docs/img/breakout.png) | ![Sprites](docs/img/sprites.jpg) |
 
 ## Estado
+
+### Etapa 7 — Exportación y clase ✅
+
+- **Exportar** (botón del IDE o `motor export mi_juego [--zip]`): una carpeta con el juego, un ejecutable sin consola (`Mi juego.exe`, o `Mi juego.sh` en Linux) y **Python incluido**, para jugar en otro ordenador sin instalar nada. Tarda unos segundos; el Python ocupa unos 18 MB.
+- **Paquete para clase** (`motor empaquetar Motor-aula --ejemplos examples --zip`): el IDE (`Motor IDE.exe`), el comando `motor` y Python en una carpeta para copiar a cada ordenador. Los ejemplos aparecen en la bienvenida. El flujo «Paquete para clase» de GitHub Actions lo genera para Windows y Linux. Ver [En clase](#en-clase).
+- **Interfaz del juego** (`UI`): `button`, `menu` (ratón y teclado), `bar` (vida, tiempo), `panel` y `label`, en píxeles de la ventana y de modo inmediato, como `Draw`.
+- **Guardar partidas** (`Save`): `Save.store("progreso", datos)` y `Save.load("progreso", defecto)` guardan JSON en `partidas/`.
+- **Modo aula** (`"aula"` en `proyecto.json`): un tiempo máximo por cuadro para los scripts (un bucle infinito se detiene con la línea y una pista, en vez de colgar el juego) y una lista de módulos de Python permitidos. Sin modo aula, el límite es de 5 s.
+- **Plantillas por tema** en «Nuevo juego» y en `motor new --plantilla <tema>`: `movimiento`, `colisiones`, `estados`, `enemigos`, `interfaz` y `guardado`, cada una con una `GUIA.md` (qué se aprende, cómo funciona, qué probar y retos). Una prueba automática crea y ejecuta todas.
+- El hito de la etapa, el primer taller con alumnos, queda para el aula.
 
 ### Etapa 6 — IA y herramientas ✅
 
@@ -107,7 +121,7 @@ Diseño y roadmap completos: [docs/documento-de-diseno.md](docs/documento-de-dis
 | Audio | — | `libasound2-dev` y `pkg-config` |
 | Python 3 (probado con 3.13), para los juegos en Python | `winget install Python.Python.3.13` | `python3-dev` |
 
-`motor` usa la misma versión de Python con la que se compiló, y esa versión debe estar instalada (en Windows, en el `PATH`) para ejecutarlo. Para compilar con otro Python, define `PYO3_PYTHON` con la ruta de su ejecutable.
+`motor` usa la misma versión de Python con la que se compiló, y esa versión debe estar instalada (en Windows, en el `PATH`) para ejecutarlo. Para compilar con otro Python, define `PYO3_PYTHON` con la ruta de su ejecutable. Los juegos exportados y el paquete para clase llevan su propio Python: allí no hace falta.
 
 ## Tu primer juego en Python
 
@@ -151,7 +165,59 @@ class Jugador(Script):
 
 Un proyecto tiene `proyecto.json` (título, ventana, cámara, gravedad), `escenas/`, `prefabs/`, `scripts/`, `imagenes/` y `sonidos/`. En la escena, un script se asigna como componente: `"script": "jugador.Jugador"`, o `{"clase": "jugador.Jugador", "velocidad": 200}` para cambiar sus campos.
 
-Otras opciones: `motor ide mi_juego scripts/jugador.py` (abre ese archivo), `motor run --escena escenas/otra.json`, `motor run --sin-recarga` y `motor stubs` (solo actualiza `typings/motor.pyi`). Sin instalarlo, también funciona `cargo run -p motor_cli -- ide mi_juego`.
+Otras opciones: `motor ide mi_juego scripts/jugador.py` (abre ese archivo), `motor new mi_juego --plantilla colisiones` (ver [En clase](#en-clase)), `motor run --escena escenas/otra.json`, `motor run --sin-recarga`, `motor export` y `motor stubs` (solo actualiza `typings/motor.pyi`). Sin instalarlo, también funciona `cargo run -p motor_cli -- ide mi_juego`.
+
+Un menú y un récord guardado, con `UI` y `Save`:
+
+```python
+from motor import Game, Save, Scene, Script, UI
+
+
+class Menu(Script):
+    def on_update(self, dt):
+        record = Save.load("record", 0)
+        UI.label(f"Récord: {record}", (24, 24), anchor="top_left")
+        eleccion = UI.menu(["Jugar", "Salir"], title=Game.title)   # ratón o flechas + Enter
+        if eleccion == 0:
+            Scene.load("escenas/nivel1.json")
+        elif eleccion == 1:
+            Game.quit()
+```
+
+## En clase
+
+**Preparar los ordenadores** (sin instalar Python ni Rust en ellos):
+
+```powershell
+cargo build --release -p motor_cli
+target/release/motor empaquetar Motor-aula --ejemplos examples --zip
+```
+
+Copia `Motor-aula` (o el zip) a cada ordenador y abre `Motor IDE.exe`. Los proyectos se guardan en `Documentos\Juegos Motor`. En Linux: `Motor.sh`, con la misma versión de Python que el ordenador que compiló (el paquete de GitHub Actions usa Ubuntu 24.04).
+
+**Plantillas por tema**: en «Nuevo juego», elige una plantilla; el IDE abre su `GUIA.md`. También `motor new mi_juego --plantilla enemigos`.
+
+| Plantilla | Qué se aprende |
+|---|---|
+| `basica` | Un personaje que recoge monedas (el punto de partida) |
+| `movimiento` | Aceleración, frenado, correr y esquivar; qué es `dt` |
+| `colisiones` | Llave, puerta y pinchos: `on_collision`, etiquetas y sensores |
+| `estados` | Una máquina de estados: un limo que duerme, persigue y se cansa |
+| `enemigos` | Patrullas, línea de visión con `Scene.raycast` y persecución |
+| `interfaz` | Menú principal, marcador, pausa y pantallas de fin con `UI` |
+| `guardado` | Récords que se guardan entre partidas con `Save` |
+
+**Modo aula** en `proyecto.json`:
+
+```json
+"aula": { "tiempo_maximo": 2, "modulos": ["math", "random"] }
+```
+
+- `tiempo_maximo`: segundos que puede tardar un script en un cuadro antes de detenerse (por defecto, 2).
+- `modulos`: los módulos de Python que se pueden importar (además de `motor` y los scripts del proyecto). Sin la lista, todos. El IDE avisa antes de ejecutar.
+- Con `"asistente": "pistas"`, un asistente de IA explica en vez de escribir el código.
+
+**Entregar un juego**: botón **Exportar** del IDE (marca «Crear también un .zip»). El zip se puede enviar: se descomprime y se abre el `.exe`.
 
 ## Usar un asistente de IA
 
@@ -304,7 +370,8 @@ crates/
   motor_python/   Python incrustado (PyO3): módulo `motor`, scripts, recarga, errores y stub `.pyi`
   motor_ide/      IDE (egui): código, sprites, mapas, consola, ejecución y cambios del agente
   motor_mcp/      servidor MCP para agentes de IA: herramientas, ejecución sin ventana, capturas
-  motor_cli/      comando `motor` (new, ide, run, mcp, stubs) y plantilla de proyecto
+  motor_cli/      comando `motor` (new, ide, run, export, empaquetar, mcp, stubs) y plantillas de proyecto
+                  (`plantilla/` la básica, `plantillas/<tema>/` lo que cambia cada tema)
 examples/
   mazmorra/       Etapa 3: juego top-down solo en Python (proyecto de `motor`, no de Cargo)
   hola_ventana/   Etapa 0
@@ -321,4 +388,5 @@ llms.txt          resumen del motor para modelos de lenguaje
 
 ## Siguiente
 
-- **Etapa 7 — Exportación y piloto en clase**: `motor export`, IDE instalable con Python incluido.
+- **Piloto en clase**: el primer taller con alumnos (hito de la Etapa 7) y ajustar plantillas, guías y mensajes según lo que pase.
+- **Etapa 8 — Optimización** (continua): profiling, sistemas en paralelo, culling e instancing, con benchmarks reproducibles.

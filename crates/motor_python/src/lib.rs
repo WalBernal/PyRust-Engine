@@ -29,13 +29,18 @@ mod inspect;
 mod keys;
 mod module;
 mod project;
+mod runtime;
 mod state;
 mod vec2;
+mod watchdog;
 
 pub use check::{SyntaxIssue, check_syntax};
 pub use host::{MOTOR_PY, PythonGame, init_python};
 pub use inspect::{EntityInfo, capture_prints, entities, key_codes, take_prints};
-pub use project::{AssistantMode, CameraDef, PROJECT_FILE, Project, ProjectError, run_project};
+pub use project::{
+    AssistantMode, CameraDef, Classroom, PROJECT_FILE, Project, ProjectError, run_project,
+};
+pub use runtime::{PythonRuntime, python_runtime};
 
 /// Stub de tipos (`motor.pyi`) para el autocompletado en VS Code y para que
 /// los asistentes de IA conozcan la API exacta.

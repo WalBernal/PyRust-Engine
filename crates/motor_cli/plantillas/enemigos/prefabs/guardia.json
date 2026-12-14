@@ -1,0 +1,10 @@
+{
+  "nombre": "guardia",
+  "componentes": {
+    "sprite": { "forma": "caja", "tamano": [12, 12], "color": "#e0e0e0", "capa": 4 },
+    "colisionador": { "forma": "caja", "tamano": [12, 12] },
+    "personaje": { "gravedad": 0 },
+    "etiquetas": ["enemigo"],
+    "script": "guardia.Guardia"
+  }
+}

@@ -1,0 +1,7 @@
+{
+  "nombre": "Menú principal",
+  "fondo": "#14151f",
+  "entidades": [
+    { "nombre": "menu", "componentes": { "script": "menu.Menu" } }
+  ]
+}

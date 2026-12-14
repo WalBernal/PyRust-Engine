@@ -75,6 +75,56 @@ pub fn check_script(
         });
     }
     out.extend(missing_files_in_strings(rel, text, root, files));
+    out.extend(forbidden_imports(rel, text, files));
+    out
+}
+
+/// Modo aula: `import` de módulos que no están en la lista de `proyecto.json`.
+fn forbidden_imports(rel: &str, text: &str, files: &ProjectFiles) -> Vec<Problem> {
+    let Some(allowed) = &files.allowed_modules else {
+        return Vec::new();
+    };
+    let ok = |module: &str| {
+        module == "motor"
+            || allowed.iter().any(|a| a == module)
+            || files.scripts.iter().any(|s| {
+                s.strip_prefix("scripts/")
+                    .and_then(|s| s.strip_suffix(".py"))
+                    .is_some_and(|s| s == module || s.starts_with(&format!("{module}/")))
+            })
+    };
+    let mut out = Vec::new();
+    for (i, line) in text.lines().enumerate() {
+        let code = line.split('#').next().unwrap_or("").trim();
+        let modules: Vec<&str> = if let Some(rest) = code.strip_prefix("import ") {
+            rest.split(',')
+                .filter_map(|part| part.split_whitespace().next())
+                .collect()
+        } else if let Some(rest) = code.strip_prefix("from ") {
+            rest.split_whitespace().next().into_iter().collect()
+        } else {
+            Vec::new()
+        };
+        for module in modules {
+            let top = module.split('.').next().unwrap_or(module);
+            if top.is_empty() || module.starts_with('.') || ok(top) {
+                continue;
+            }
+            let mut list: Vec<&str> = allowed.iter().map(String::as_str).collect();
+            list.push("motor");
+            list.sort_unstable();
+            out.push(Problem {
+                rel: rel.to_owned(),
+                line: i + 1,
+                column: line.find(top).map_or(0, |c| c + 1),
+                message: format!(
+                    "en esta clase no se usa el módulo «{top}» (se pueden usar: {})",
+                    list.join(", ")
+                ),
+                severity: Severity::Error,
+            });
+        }
+    }
     out
 }
 
@@ -445,6 +495,46 @@ mod tests {
                 (
                     3,
                     "no existe el prefab «lmo» (prefabs/lmo.json). ¿Quisiste decir «limo»?"
+                ),
+            ]
+        );
+    }
+
+    #[test]
+    fn modo_aula_avisa_de_modulos_no_permitidos() {
+        let t = temp(
+            "aula",
+            &[
+                (
+                    "proyecto.json",
+                    r#"{ "aula": { "modulos": ["math", "random"] } }"#,
+                ),
+                ("scripts/ayuda.py", "x = 1\n"),
+            ],
+        );
+        let files = ProjectFiles::scan(&t.0);
+        assert_eq!(
+            files.allowed_modules.as_deref(),
+            Some(&["math".to_owned(), "random".to_owned()][..])
+        );
+        let code = "import math, os\nfrom motor import Script\nfrom random import randint\nimport ayuda\nfrom collections.abc import Sequence  # no\nfrom . import algo\n";
+        let found = check_script("scripts/a.py", code, None, &Api::default(), &t.0, &files);
+        let msgs: Vec<_> = found
+            .iter()
+            .map(|p| (p.line, p.column, p.message.as_str()))
+            .collect();
+        assert_eq!(
+            msgs,
+            [
+                (
+                    1,
+                    14,
+                    "en esta clase no se usa el módulo «os» (se pueden usar: math, motor, random)"
+                ),
+                (
+                    5,
+                    6,
+                    "en esta clase no se usa el módulo «collections» (se pueden usar: math, motor, random)"
                 ),
             ]
         );

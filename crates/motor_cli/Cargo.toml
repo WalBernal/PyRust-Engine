@@ -11,7 +11,13 @@ publish.workspace = true
 name = "motor"
 path = "src/main.rs"
 
+[[bin]]
+name = "motor-ide"
+path = "src/bin/motor-ide.rs"
+
 [dependencies]
+flate2 = "1.1.11"
+crc32fast = "1.5.6"
 motor_python.workspace = true
 motor_ide.workspace = true
 motor_mcp.workspace = true

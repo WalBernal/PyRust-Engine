@@ -53,12 +53,30 @@ fn options(dir: &Path, project: Option<PathBuf>, open: Option<&str>) -> IdeOptio
                 .position(|l| l.trim_start().starts_with("def ") && !l.trim_end().ends_with(':'))
                 .map(|i| (i + 1, 1, "falta ':' al final de la línea".to_owned())))
         })),
-        create_project: Some(Arc::new(|dir: &Path| {
+        create_project: Some(Arc::new(|dir: &Path, template: &str| {
             std::fs::create_dir_all(dir.join("scripts")).map_err(|e| e.to_string())?;
             std::fs::write(dir.join("proyecto.json"), r#"{ "titulo": "Nuevo" }"#)
                 .map_err(|e| e.to_string())?;
+            if template != "basica" {
+                std::fs::write(dir.join("GUIA.md"), format!("# Guía de {template}\n"))
+                    .map_err(|e| e.to_string())?;
+            }
             std::fs::write(dir.join("scripts").join("a.py"), "x = 1\n").map_err(|e| e.to_string())
         })),
+        templates: ["basica", "movimiento"]
+            .iter()
+            .map(|id| crate::TemplateInfo {
+                id: (*id).to_owned(),
+                title: if *id == "basica" {
+                    "Básica"
+                } else {
+                    "Movimiento"
+                }
+                .to_owned(),
+                summary: format!("Plantilla {id}."),
+            })
+            .collect(),
+        examples: Vec::new(),
         config_path: Some(config),
     }
 }
@@ -228,5 +246,84 @@ fn ver_y_deshacer_cambios_del_agente() {
         h.get_by_role(Role::MultilineTextInput).value().as_deref(),
         Some("x = 1\n")
     );
+    let _ = std::fs::remove_dir_all(dir);
+}
+
+#[test]
+fn exportar_revisa_antes_y_lanza_motor_export() {
+    let dir = temp("exportar");
+    let root = dir.join("juego");
+    write(
+        &root,
+        "proyecto.json",
+        r#"{ "titulo": "Prueba", "escena": "escenas/a.json" }"#,
+    );
+    write(&root, "escenas/a.json", r#"{ "nombre": "A" }"#);
+    write(&root, "scripts/a.py", "def f()\n    x = 1\n");
+    let mut h = harness(options(&dir, Some(root.clone()), Some("scripts/a.py")));
+
+    h.get_by_label("Exportar").click();
+    h.run_steps(2);
+    h.get_by_label("Exportar el juego");
+    h.get_by_label("Crear también un .zip (para entregarlo o enviarlo)");
+    h.get_all_by_label("Exportar").last().unwrap().click();
+    h.run_steps(3);
+    // Con un error de sintaxis no se exporta.
+    h.get_by_label_contains("No se exportó: hay");
+
+    write(&root, "scripts/a.py", "x = 1\n");
+    std::thread::sleep(Duration::from_millis(1100));
+    h.run_steps(3);
+    h.get_by_label("Exportar").click();
+    h.run_steps(2);
+    h.get_all_by_label("Exportar").last().unwrap().click();
+    h.run_steps(3);
+    // Sin errores, lanza `motor export` (aquí el ejecutable no existe).
+    h.get_by_label_contains("no se pudo ejecutar");
+    let _ = std::fs::remove_dir_all(dir);
+}
+#[test]
+fn crear_un_proyecto_desde_una_plantilla_abre_su_guia() {
+    let dir = temp("plantilla");
+    let mut h = harness(options(&dir, None, None));
+    h.get_by_label("Plantilla basica.");
+    h.get_by_role(Role::ComboBox).click();
+    h.run_steps(2);
+    h.get_by_label("Movimiento").click();
+    h.run_steps(2);
+    h.get_by_label("Plantilla movimiento. Trae una GUIA.md con explicaciones y retos.");
+    h.get_by_role(Role::TextInput).focus();
+    h.run_steps(1);
+    h.get_by_role(Role::TextInput).type_text("Carrera");
+    h.run_steps(1);
+    h.get_by_label("Crear proyecto").click();
+    h.run_steps(4);
+    assert!(dir.join("nuevos").join("Carrera").join("GUIA.md").is_file());
+    assert_eq!(
+        h.get_by_role(Role::MultilineTextInput).value().as_deref(),
+        Some("# Guía de movimiento\n")
+    );
+    let _ = std::fs::remove_dir_all(dir);
+}
+#[test]
+fn la_bienvenida_ofrece_los_ejemplos_del_paquete() {
+    let dir = temp("ejemplos");
+    let example = dir.join("ejemplos").join("mazmorra");
+    std::fs::create_dir_all(example.join("scripts")).unwrap();
+    std::fs::write(
+        example.join("proyecto.json"),
+        r#"{ "titulo": "La mazmorra" }"#,
+    )
+    .unwrap();
+    std::fs::write(example.join("scripts").join("a.py"), "x = 1\n").unwrap();
+    let mut opts = options(&dir, None, None);
+    opts.examples = vec![example.clone()];
+    let mut h = harness(opts);
+    h.get_by_label("Ejemplos");
+    h.get_by_label_contains("La mazmorra").click();
+    h.run_steps(3);
+    h.get_by_label("PROYECTO");
+    let config = std::fs::read_to_string(dir.join("ide.json")).unwrap();
+    assert!(config.contains("mazmorra"), "{config}");
     let _ = std::fs::remove_dir_all(dir);
 }

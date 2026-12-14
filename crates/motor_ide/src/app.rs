@@ -24,7 +24,7 @@ use crate::runner::{ConsoleLine, GameRunner, LineKind};
 use crate::sprites::SpriteTab;
 use crate::status::Status;
 use crate::tree::{self, Node, ProjectTree, TreeAction};
-use crate::{IdeOptions, ProjectCreator, json_fmt, theme};
+use crate::{IdeOptions, ProjectCreator, TemplateInfo, json_fmt, theme};
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 enum Tab {
@@ -43,10 +43,27 @@ struct Capture {
 
 /// Diálogos del proyecto.
 enum Dialog {
-    Rename { rel: String, name: String },
-    Delete { rel: String },
-    NewPrefab { name: String },
-    CloseDirty { tab: Tab, rel: String },
+    Rename {
+        rel: String,
+        name: String,
+    },
+    Delete {
+        rel: String,
+    },
+    NewPrefab {
+        name: String,
+    },
+    CloseDirty {
+        tab: Tab,
+        rel: String,
+    },
+    Export {
+        zip: bool,
+    },
+    Exported {
+        folder: PathBuf,
+        zip: Option<PathBuf>,
+    },
 }
 
 /// Qué hacer cuando se resuelvan los cambios sin guardar.
@@ -73,12 +90,16 @@ struct Workspace {
     dialog: Option<Dialog>,
     /// Cambios de un agente de IA (`motor mcp`).
     agent: AgentWatch,
+    /// Exportación en marcha: (carpeta, zip).
+    exporting: Option<(PathBuf, Option<PathBuf>)>,
 }
 
 /// Formulario de proyecto nuevo de la bienvenida.
 struct NewProject {
     name: String,
     parent: PathBuf,
+    /// Plantilla elegida (índice en `templates`).
+    template: usize,
 }
 
 /// El IDE.
@@ -88,6 +109,8 @@ pub struct IdeApp {
     api: Arc<Api>,
     checker: Option<SyntaxChecker>,
     creator: Option<ProjectCreator>,
+    templates: Vec<TemplateInfo>,
+    examples: Vec<PathBuf>,
     ws: Option<Workspace>,
     new_project: NewProject,
     welcome_status: Status,
@@ -134,10 +157,13 @@ impl IdeApp {
             api: Arc::new(Api::parse(&options.api_stub)),
             checker: options.syntax_checker,
             creator: options.create_project,
+            templates: options.templates,
+            examples: options.examples,
             ws: None,
             new_project: NewProject {
                 name: String::new(),
                 parent,
+                template: 0,
             },
             welcome_status: Status::default(),
             leave: None,
@@ -197,10 +223,16 @@ impl IdeApp {
             return;
         };
         let dir = self.new_project.parent.join(clean.trim());
-        match creator(&dir) {
+        let template = self
+            .templates
+            .get(self.new_project.template)
+            .map_or("basica", |t| t.id.as_str());
+        match creator(&dir, template) {
             Ok(()) => {
                 self.new_project.name.clear();
-                self.open_project(ctx, dir, None);
+                // Las plantillas por tema traen una guía: abrirla primero.
+                let guide = dir.join("GUIA.md").is_file().then(|| "GUIA.md".to_owned());
+                self.open_project(ctx, dir, guide);
             }
             Err(e) => self.welcome_status.error(e),
         }
@@ -250,7 +282,12 @@ impl IdeApp {
                                     .color(theme::dim()),
                                 );
                             }
-                            ScrollArea::vertical().max_height(360.0).show(ui, |ui| {
+                            let height = if self.examples.is_empty() {
+                                360.0
+                            } else {
+                                220.0
+                            };
+                            ScrollArea::vertical().max_height(height).show(ui, |ui| {
                                 for path in recent {
                                     let title = ProjectFiles::scan(&path).title;
                                     let title = if title.is_empty() {
@@ -265,6 +302,22 @@ impl IdeApp {
                                     }
                                 }
                             });
+                            if !self.examples.is_empty() {
+                                ui.add_space(10.0);
+                                ui.label(RichText::new("Ejemplos").strong());
+                                ui.add_space(4.0);
+                                for path in &self.examples {
+                                    let title = ProjectFiles::scan(path).title;
+                                    if recent_entry(ui, &title, path)
+                                        .on_hover_text(
+                                            "Un juego hecho con Motor para estudiarlo y cambiarlo",
+                                        )
+                                        .clicked()
+                                    {
+                                        open = Some(path.clone());
+                                    }
+                                }
+                            }
                             ui.add_space(8.0);
                             if icons::button(
                                 ui,
@@ -310,15 +363,49 @@ impl IdeApp {
                                     self.config.save();
                                 }
                             });
-                            ui.add_space(10.0);
-                            ui.label(
-                                RichText::new(
-                                    "Empieza con una plantilla que ya funciona: un personaje que \
-                                     camina y salta, monedas y un mapa de tiles.",
-                                )
-                                .small()
-                                .color(theme::dim()),
-                            );
+                            ui.add_space(8.0);
+                            if self.templates.is_empty() {
+                                ui.label(
+                                    RichText::new(
+                                        "Empieza con una plantilla que ya funciona: un personaje \
+                                         que camina, monedas y un mapa de tiles.",
+                                    )
+                                    .small()
+                                    .color(theme::dim()),
+                                );
+                            } else {
+                                let current =
+                                    self.new_project.template.min(self.templates.len() - 1);
+                                ui.horizontal(|ui| {
+                                    let label = ui.label("Plantilla:");
+                                    egui::ComboBox::from_id_salt("plantilla")
+                                        .selected_text(self.templates[current].title.as_str())
+                                        .width(200.0)
+                                        .show_ui(ui, |ui| {
+                                            for (i, t) in self.templates.iter().enumerate() {
+                                                ui.selectable_value(
+                                                    &mut self.new_project.template,
+                                                    i,
+                                                    t.title.as_str(),
+                                                )
+                                                .on_hover_text(t.summary.as_str());
+                                            }
+                                        })
+                                        .response
+                                        .labelled_by(label.id);
+                                });
+                                let summary = &self.templates[current].summary;
+                                let extra = if current == 0 {
+                                    ""
+                                } else {
+                                    " Trae una GUIA.md con explicaciones y retos."
+                                };
+                                ui.label(
+                                    RichText::new(format!("{summary}{extra}"))
+                                        .small()
+                                        .color(theme::dim()),
+                                );
+                            }
                             ui.add_space(6.0);
                             if icons::button(
                                 ui,
@@ -509,6 +596,7 @@ fn card(ui: &mut egui::Ui, add: impl FnOnce(&mut egui::Ui)) {
 fn recent_entry(ui: &mut egui::Ui, title: &str, path: &Path) -> egui::Response {
     let width = ui.available_width();
     let (rect, response) = ui.allocate_exact_size(vec2(width, 44.0), egui::Sense::click());
+    response.widget_info(|| egui::WidgetInfo::labeled(egui::Role::Button, true, title));
     if response.hovered() {
         ui.painter()
             .rect_filled(rect, 6.0, ui.visuals().widgets.hovered.weak_bg_fill);
@@ -593,6 +681,7 @@ impl Workspace {
             last_tick: Instant::now(),
             dialog: None,
             agent: AgentWatch::default(),
+            exporting: None,
         };
         ws.agent.poll(&ws.root);
         match open {
@@ -678,14 +767,72 @@ impl Workspace {
 
     /// Guarda todo, revisa el proyecto y, si no hay errores, lanza el juego.
     fn run(&mut self, scene: Option<String>, api: &Api, checker: Option<&SyntaxChecker>) {
+        if !self.save_and_check(api, checker, "ejecutar", "No se ejecutó") {
+            return;
+        }
+        if let Err(e) = self.runner.start(&self.root, scene.as_deref()) {
+            self.status.error(e);
+        }
+    }
+
+    /// Carpeta donde se exporta el juego (al lado del proyecto).
+    fn export_folder(&self) -> PathBuf {
+        let name = self
+            .root
+            .file_name()
+            .map_or_else(|| "juego".to_owned(), |n| n.to_string_lossy().into_owned());
+        self.root.with_file_name(format!("{name}-exportado"))
+    }
+
+    /// Guarda, revisa y lanza `motor export` (la salida va a la consola).
+    fn export(&mut self, zip: bool, api: &Api, checker: Option<&SyntaxChecker>) {
+        if !self.save_and_check(api, checker, "exportar", "No se exportó") {
+            return;
+        }
+        let folder = self.export_folder();
+        let zip_path = zip.then(|| {
+            folder.with_file_name(format!(
+                "{}.zip",
+                folder.file_name().unwrap_or_default().to_string_lossy()
+            ))
+        });
+        let mut args: Vec<std::ffi::OsString> = vec![
+            "export".into(),
+            self.root.clone().into(),
+            "--destino".into(),
+            folder.clone().into(),
+        ];
+        if zip {
+            args.push("--zip".into());
+        }
+        self.runner.system("▶ Exportando el juego…".to_owned());
+        match self.runner.start_task(&args) {
+            Ok(()) => {
+                self.exporting = Some((folder, zip_path));
+                self.status
+                    .ok("Exportando… (tarda unos segundos)".to_owned());
+            }
+            Err(e) => self.status.error(e),
+        }
+    }
+
+    /// Guarda todo y revisa el proyecto: `false` si hay errores (quedan en la
+    /// consola y el editor va al primero).
+    fn save_and_check(
+        &mut self,
+        api: &Api,
+        checker: Option<&SyntaxChecker>,
+        verb: &str,
+        refused: &str,
+    ) -> bool {
         match self.save_all() {
             Ok(0) => {}
             Ok(n) => self
                 .status
-                .ok(format!("Guardados {n} archivo(s) antes de ejecutar")),
+                .ok(format!("Guardados {n} archivo(s) antes de {verb}")),
             Err(e) => {
                 self.status.error(e);
-                return;
+                return false;
             }
         }
         self.refresh();
@@ -719,13 +866,11 @@ impl Workspace {
                 let _ = self.code.goto(&self.root, &first.rel, first.line);
             }
             self.status.error(format!(
-                "No se ejecutó: hay {errors} error(es). Están en la consola; haz clic en cada uno para ir allí"
+                "{refused}: hay {errors} error(es). Están en la consola; haz clic en cada uno para ir allí"
             ));
-            return;
+            return false;
         }
-        if let Err(e) = self.runner.start(&self.root, scene.as_deref()) {
-            self.status.error(e);
-        }
+        true
     }
 
     fn refresh(&mut self) {
@@ -736,6 +881,19 @@ impl Workspace {
     /// Tareas periódicas: releer la carpeta y lo que cambió fuera del IDE.
     fn tick(&mut self) {
         self.runner.poll();
+        if let Some(ok) = self.runner.finish_task()
+            && let Some((folder, zip)) = self.exporting.take()
+        {
+            if ok {
+                self.runner
+                    .system(format!("■ Juego exportado en {}", folder.display()));
+                self.status.ok("Juego exportado".to_owned());
+                self.dialog = Some(Dialog::Exported { folder, zip });
+            } else {
+                self.status
+                    .error("No se pudo exportar: la consola explica por qué".to_owned());
+            }
+        }
         if self.last_tick.elapsed() < Duration::from_secs(1) {
             return;
         }
@@ -959,7 +1117,8 @@ impl Workspace {
         ))
     }
 
-    fn dialogs(&mut self, ctx: &egui::Context) {
+    fn dialogs(&mut self, ctx: &egui::Context, api: &Api, checker: Option<&SyntaxChecker>) {
+        let export_dest = self.export_folder();
         let Some(dialog) = &mut self.dialog else {
             return;
         };
@@ -1006,6 +1165,35 @@ impl Workspace {
                     ui.heading("Cambios sin guardar");
                     ui.label(format!("{rel} tiene cambios sin guardar."));
                 }
+                Dialog::Export { zip } => {
+                    ui.heading("Exportar el juego");
+                    ui.label(
+                        "Prepara una carpeta con el juego listo para jugar en otro ordenador. \
+                         Python va incluido: no hace falta instalar nada.",
+                    );
+                    ui.label(
+                        RichText::new(format!("Se crea junto al proyecto: {}", short_path(&export_dest)))
+                            .small()
+                            .color(theme::dim()),
+                    );
+                    ui.checkbox(zip, "Crear también un .zip (para entregarlo o enviarlo)");
+                }
+                Dialog::Exported { folder, zip } => {
+                    ui.heading("Juego exportado");
+                    ui.label(format!("Está en {}", folder.display()));
+                    if let Some(zip) = zip {
+                        ui.label(format!("Y en un solo archivo: {}", zip.display()));
+                    }
+                    ui.label(
+                        RichText::new(if cfg!(windows) {
+                            "Para jugar, abre el .exe de esa carpeta. Si la copias, cópiala entera."
+                        } else {
+                            "Para jugar, ejecuta el .sh de esa carpeta. Si la copias, cópiala entera."
+                        })
+                        .small()
+                        .color(theme::dim()),
+                    );
+                }
             }
             ui.add_space(6.0);
             ui.horizontal(|ui| {
@@ -1014,12 +1202,19 @@ impl Workspace {
                     Dialog::Delete { .. } => "Mover a la papelera",
                     Dialog::NewPrefab { .. } => "Crear",
                     Dialog::CloseDirty { .. } => "Guardar y cerrar",
+                    Dialog::Export { .. } => "Exportar",
+                    Dialog::Exported { .. } => "Abrir la carpeta",
                 };
                 ok |= ui.button(label).clicked();
                 if matches!(dialog, Dialog::CloseDirty { .. }) {
                     alt = ui.button("Cerrar sin guardar").clicked();
                 }
-                cancel = ui.button("Cancelar").clicked();
+                let close = if matches!(dialog, Dialog::Exported { .. }) {
+                    "Cerrar"
+                } else {
+                    "Cancelar"
+                };
+                cancel = ui.button(close).clicked();
             });
         });
         if cancel || (modal.should_close() && !ok && !alt) {
@@ -1055,6 +1250,12 @@ impl Workspace {
                     self.dialog = Some(Dialog::NewPrefab { name });
                 }
             },
+            Dialog::Export { zip } => self.export(zip, api, checker),
+            Dialog::Exported { folder, .. } => {
+                if let Err(e) = open_folder(&folder) {
+                    self.status.error(e);
+                }
+            }
             Dialog::CloseDirty { tab, rel } => {
                 if ok {
                     // Guardar ese archivo: pasar a él y guardar el actual.
@@ -1560,6 +1761,17 @@ impl IdeApp {
                         {
                             ws.save_current();
                         }
+                        if ws.exporting.is_some() {
+                            ui.spinner();
+                            ui.label(RichText::new("Exportando…").color(theme::dim()));
+                        } else if icons::button(ui, Icon::Export, "Exportar", ButtonStyle::Flat)
+                            .on_hover_text(
+                                "El juego listo para jugar en otro ordenador, con Python incluido",
+                            )
+                            .clicked()
+                        {
+                            ws.dialog = Some(Dialog::Export { zip: true });
+                        }
                     });
                 });
             });
@@ -1588,7 +1800,7 @@ impl eframe::App for IdeApp {
                 ws.run(Some(scene), &self.api, self.checker.as_ref());
             }
             // Mientras el juego corre, revisar a menudo si terminó.
-            if ws.runner.is_running() {
+            if ws.runner.is_running() || ws.runner.task_running() {
                 ctx.request_repaint_after(Duration::from_millis(500));
             } else {
                 ctx.request_repaint_after(Duration::from_secs(1));
@@ -1612,7 +1824,7 @@ impl eframe::App for IdeApp {
                         Tab::Maps => ws.maps.ui(ui, &root, &ws.files, &mut ws.status),
                     }
                 });
-                ws.dialogs(&ctx);
+                ws.dialogs(&ctx, &self.api, self.checker.as_ref());
                 ws.agent_window(&ctx);
                 ws.dropped_files(&ctx);
             }
@@ -1632,4 +1844,20 @@ impl eframe::App for IdeApp {
             ws.runner.stop();
         }
     }
+}
+
+/// Abre una carpeta en el explorador de archivos del sistema.
+fn open_folder(path: &Path) -> Result<(), String> {
+    let program = if cfg!(windows) {
+        "explorer"
+    } else if cfg!(target_os = "macos") {
+        "open"
+    } else {
+        "xdg-open"
+    };
+    std::process::Command::new(program)
+        .arg(path)
+        .spawn()
+        .map(drop)
+        .map_err(|e| format!("no se pudo abrir {}: {e}", path.display()))
 }

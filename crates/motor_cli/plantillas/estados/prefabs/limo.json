@@ -1,0 +1,10 @@
+{
+  "nombre": "limo",
+  "componentes": {
+    "sprite": { "forma": "circulo", "tamano": [12, 12], "color": "#6c7ab8", "capa": 4 },
+    "colisionador": { "forma": "circulo", "radio": 6 },
+    "personaje": { "gravedad": 0 },
+    "etiquetas": ["enemigo"],
+    "script": "limo.Limo"
+  }
+}

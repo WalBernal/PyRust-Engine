@@ -19,6 +19,8 @@ pub struct ProjectFiles {
     pub scenes: Vec<String>,
     /// Nombres de los prefabs (`prefabs/limo.json` → `limo`).
     pub prefabs: Vec<String>,
+    /// Modo aula: módulos de Python que se pueden importar (`None`: todos).
+    pub allowed_modules: Option<Vec<String>>,
 }
 
 impl ProjectFiles {
@@ -49,6 +51,15 @@ impl ProjectFiles {
                         .to_owned()
                 })
                 .collect(),
+            allowed_modules: config
+                .pointer("/aula/modulos")
+                .and_then(Value::as_array)
+                .map(|list| {
+                    list.iter()
+                        .filter_map(Value::as_str)
+                        .map(str::to_owned)
+                        .collect()
+                }),
         }
     }
 }

@@ -483,7 +483,7 @@ fn el_stub_coincide_con_el_modulo() {
             globals.push(line.split(':').next().unwrap().to_owned());
         }
     }
-    assert!(classes.len() >= 10 && globals.len() == 7);
+    assert!(classes.len() >= 10 && globals.len() == 9);
 
     Python::attach(|py| {
         let m = py.import("motor").unwrap();
@@ -602,4 +602,128 @@ class Guardia(Script):
     assert_eq!(g.fields["vueltas"], 1);
     assert_eq!(g.fields["destino"], serde_json::json!([1.0, 2.0]));
     assert!(crate::key_codes("space").is_some() && crate::key_codes("nada").is_none());
+}
+
+#[test]
+fn interfaz_de_juego_con_teclado_y_raton() {
+    let _lock = PYTHON.lock().unwrap_or_else(|e| e.into_inner());
+    let p = TempProject::new(
+        "interfaz",
+        &[
+            ("proyecto.json", &project_json("escenas/a.json")),
+            (
+                "escenas/a.json",
+                r#"{ "entidades": [ { "nombre": "menu", "componentes": { "script": "ui_menu.Menu" } } ] }"#,
+            ),
+            (
+                "scripts/ui_menu.py",
+                r#"
+from motor import Script, UI, Vec2
+
+class Menu(Script):
+    def on_start(self):
+        self.elegido = None
+        self.clics = 0
+        self.vida = 3
+
+    def on_update(self, dt):
+        e = UI.menu(["Jugar", "Opciones", "Salir"], title="Prueba")
+        if e is not None:
+            self.elegido = e
+        UI.bar((10, 10), (200, 20), self.vida, 5, anchor="top_left", text=f"{self.vida}/5")
+        UI.panel(UI.center, (100, 100), border="blanco")
+        UI.label("hola", (5, 5), anchor="top_left")
+        if UI.button("Más", (1000, 600), (100, 40)):
+            self.clics += 1
+"#,
+            ),
+        ],
+    );
+    let mut sim = p.sim();
+    sim.frames(2, DT);
+    assert_no_error(&sim);
+    let field = |sim: &mut Headless<PythonGame>, name: &str| -> String {
+        let all = crate::entities(&sim.ctx);
+        all[0].fields[name].to_string()
+    };
+    // Teclado: abajo dos veces y Enter → "Salir" (2).
+    for key in [KeyCode::ArrowDown, KeyCode::ArrowDown, KeyCode::Enter] {
+        sim.ctx.input.press_key(key);
+        sim.frames(1, DT);
+        sim.ctx.input.release_key(key);
+        sim.frames(1, DT);
+    }
+    assert_eq!(field(&mut sim, "elegido"), "2");
+    // Ratón: clic (pulsar y soltar) sobre el botón «Más».
+    sim.ctx.input.set_mouse_position(1000.0, 600.0);
+    sim.frames(1, DT);
+    sim.ctx.input.press_button(motor_runtime::MouseButton::Left);
+    sim.frames(1, DT);
+    assert_eq!(
+        field(&mut sim, "clics"),
+        "0",
+        "cuenta al soltar, no al pulsar"
+    );
+    sim.ctx
+        .input
+        .release_button(motor_runtime::MouseButton::Left);
+    sim.frames(1, DT);
+    assert_eq!(field(&mut sim, "clics"), "1");
+    // Pulsar fuera y soltar dentro no es un clic.
+    sim.ctx.input.set_mouse_position(10.0, 600.0);
+    sim.ctx.input.press_button(motor_runtime::MouseButton::Left);
+    sim.frames(1, DT);
+    sim.ctx.input.set_mouse_position(1000.0, 600.0);
+    sim.ctx
+        .input
+        .release_button(motor_runtime::MouseButton::Left);
+    sim.frames(1, DT);
+    assert_eq!(field(&mut sim, "clics"), "1");
+    assert_no_error(&sim);
+}
+#[test]
+fn guardar_y_cargar_partidas() {
+    let _lock = PYTHON.lock().unwrap_or_else(|e| e.into_inner());
+    let p = TempProject::new(
+        "guardado",
+        &[
+            ("proyecto.json", &project_json("escenas/a.json")),
+            (
+                "escenas/a.json",
+                r#"{ "entidades": [ { "nombre": "g", "componentes": { "script": "guarda.Guarda" } } ] }"#,
+            ),
+            (
+                "scripts/guarda.py",
+                r#"
+from motor import Save, Script, Vec2
+
+class Guarda(Script):
+    def on_start(self):
+        self.antes = Save.load("record", "nada")
+        Save.store("record", {"tiempo": 12.5, "pos": Vec2(1, 2), "nombre": "Ñandú"})
+        self.despues = Save.load("record")
+        self.existe = Save.exists("record")
+        Save.delete("record")
+        self.borrado = not Save.exists("record")
+        try:
+            Save.store("../fuera", 1)
+            self.rechazado = False
+        except ValueError:
+            self.rechazado = True
+"#,
+            ),
+        ],
+    );
+    let mut sim = p.sim();
+    sim.frames(1, DT);
+    assert_no_error(&sim);
+    let fields = &crate::entities(&sim.ctx)[0].fields;
+    assert_eq!(fields["antes"], "nada");
+    assert_eq!(
+        fields["despues"],
+        serde_json::json!({ "tiempo": 12.5, "pos": [1.0, 2.0], "nombre": "Ñandú" })
+    );
+    assert_eq!(fields["existe"], true);
+    assert_eq!(fields["borrado"], true);
+    assert_eq!(fields["rechazado"], true);
 }

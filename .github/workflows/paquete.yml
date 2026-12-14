@@ -1,0 +1,46 @@
+name: Paquete para clase
+
+# El IDE listo para los alumnos (con Python incluido), para Windows y Linux.
+# Se lanza a mano desde la pestaña Actions o al subir una etiqueta v*.
+on:
+  workflow_dispatch:
+  push:
+    tags: ["v*"]
+
+env:
+  CARGO_TERM_COLOR: always
+
+jobs:
+  paquete:
+    name: ${{ matrix.nombre }}
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - os: windows-latest
+            nombre: Motor-windows
+          - os: ubuntu-latest
+            nombre: Motor-linux
+    runs-on: ${{ matrix.os }}
+    steps:
+      - uses: actions/checkout@v5
+      - uses: dtolnay/rust-toolchain@stable
+      - uses: Swatinem/rust-cache@v2
+      - uses: actions/setup-python@v6
+        with:
+          python-version: "3.13"
+      - name: Dependencias de Linux
+        if: runner.os == 'Linux'
+        run: sudo apt-get update && sudo apt-get install -y libasound2-dev pkg-config
+
+      - name: Compilar (release)
+        run: cargo build --release -p motor_cli
+      - name: Empaquetar
+        run: target/release/motor empaquetar ${{ matrix.nombre }} --ejemplos examples --zip
+
+      - uses: actions/upload-artifact@v4
+        with:
+          name: ${{ matrix.nombre }}
+          path: ${{ matrix.nombre }}.zip
+          # El zip ya está comprimido.
+          compression-level: 0

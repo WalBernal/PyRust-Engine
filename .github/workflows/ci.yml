@@ -44,4 +44,4 @@ jobs:
 
       # El juego del hito de la Etapa 3: sus scripts deben compilar en Python.
       - name: Scripts de Python de los ejemplos
-        run: python -m compileall -q examples/mazmorra/scripts crates/motor_cli/plantilla/scripts
+        run: python -m compileall -q examples/mazmorra/scripts crates/motor_cli/plantilla/scripts crates/motor_cli/plantillas

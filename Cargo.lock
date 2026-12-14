@@ -2223,6 +2223,8 @@ dependencies = [
 name = "motor_cli"
 version = "0.1.0"
 dependencies = [
+ "crc32fast",
+ "flate2",
  "motor_ide",
  "motor_mcp",
  "motor_python",

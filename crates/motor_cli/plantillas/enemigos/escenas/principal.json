@@ -1,0 +1,42 @@
+{
+  "nombre": "Sala vigilada",
+  "tilemap": {
+    "imagen": "imagenes/tiles.png",
+    "tile": [16, 16],
+    "leyenda": {
+      ".": { "tile": 0 },
+      "#": { "tile": 1, "solido": true },
+      ",": { "tile": 2 },
+      "c": { "tile": 3, "solido": true },
+      "J": { "tile": 0, "prefab": "jugador" },
+      "o": { "tile": 0, "prefab": "moneda" }
+    },
+    "filas": [
+      "########################",
+      "#......................#",
+      "#..o.......,........o..#",
+      "#.......,..............#",
+      "#.....cc.........cc....#",
+      "#.....c...........c....#",
+      "#..........J...........#",
+      "#.....c.....o.....c..,.#",
+      "#.....cc.........cc....#",
+      "#..,...................#",
+      "#..o..............,.o..#",
+      "#......................#",
+      "#......................#",
+      "########################"
+    ]
+  },
+  "entidades": [
+    { "nombre": "juego", "componentes": { "script": "juego.Juego" } },
+    {
+      "prefab": "guardia", "nombre": "guardia1", "posicion": [40, 40],
+      "componentes": { "script": { "clase": "guardia.Guardia", "destino": [112, 0] } }
+    },
+    {
+      "prefab": "guardia", "nombre": "guardia2", "posicion": [328, 184],
+      "componentes": { "script": { "clase": "guardia.Guardia", "destino": [0, -80] } }
+    }
+  ]
+}

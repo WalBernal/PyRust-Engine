@@ -1,0 +1,8 @@
+{
+  "nombre": "llave",
+  "componentes": {
+    "sprite": { "forma": "circulo", "tamano": [9, 9], "color": "#ffd54f", "capa": 3 },
+    "colisionador": { "forma": "circulo", "radio": 5, "sensor": true },
+    "etiquetas": ["llave"]
+  }
+}

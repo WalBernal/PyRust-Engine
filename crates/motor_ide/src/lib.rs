@@ -43,8 +43,19 @@ use std::sync::Arc;
 
 pub use check::SyntaxChecker;
 
-/// Crea un proyecto nuevo (desde la plantilla) en una carpeta.
-pub type ProjectCreator = Arc<dyn Fn(&Path) -> Result<(), String> + Send + Sync>;
+/// Crea un proyecto nuevo en una carpeta desde una plantilla (su `id`).
+pub type ProjectCreator = Arc<dyn Fn(&Path, &str) -> Result<(), String> + Send + Sync>;
+
+/// Una plantilla para empezar un proyecto (la elige la bienvenida).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct TemplateInfo {
+    /// Nombre corto que recibe [`ProjectCreator`].
+    pub id: String,
+    /// Nombre para mostrar.
+    pub title: String,
+    /// Qué trae, en una línea.
+    pub summary: String,
+}
 
 /// Qué abrir y con qué herramientas.
 #[derive(Clone)]
@@ -61,6 +72,10 @@ pub struct IdeOptions {
     pub syntax_checker: Option<SyntaxChecker>,
     /// Crea proyectos nuevos desde la bienvenida.
     pub create_project: Option<ProjectCreator>,
+    /// Plantillas para los proyectos nuevos (la primera es la de por defecto).
+    pub templates: Vec<TemplateInfo>,
+    /// Proyectos de ejemplo para abrir desde la bienvenida (los del paquete para clase).
+    pub examples: Vec<PathBuf>,
     /// Archivo de preferencias (`None`: `MOTOR_IDE_CONFIG` o el del usuario).
     pub config_path: Option<PathBuf>,
 }

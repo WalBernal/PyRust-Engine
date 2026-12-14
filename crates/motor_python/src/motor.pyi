@@ -400,6 +400,93 @@ class _Game:
     def window_size(self) -> Tuple[int, int]: ...
     def screenshot(self, path: str) -> None: ...
 
+class _UI:
+    """Interfaz del juego: botones, menús, barras, paneles y textos.
+
+    Como ``Draw``, se dibuja durante un cuadro: llámalo en cada ``on_update``.
+    Usa coordenadas de la ventana (píxeles, origen arriba a la izquierda, Y
+    hacia abajo); ``position`` es el centro del elemento o la esquina que diga
+    ``anchor`` ("top_left", "top", "bottom_right"...).
+
+    ``UI.button`` devuelve ``True`` en el cuadro en que se hace clic.
+    ``UI.menu`` se maneja con el ratón o con el teclado (flechas o W/S y Enter)
+    y devuelve el número de la opción elegida o ``None``."""
+
+    font_size: int
+    text_color: ColorLike
+    button_color: ColorLike
+    hover_color: ColorLike
+    accent_color: ColorLike
+    panel_color: ColorLike
+    layer: int
+    """Capa de dibujo de la interfaz (encima de lo demás)."""
+    @property
+    def center(self) -> Vec2:
+        """Centro de la ventana."""
+    def hovered(self, position: VecLike, size: VecLike, anchor: str = "center") -> bool: ...
+    def label(
+        self,
+        text: Any,
+        position: VecLike,
+        size: Optional[float] = None,
+        color: Optional[ColorLike] = None,
+        anchor: str = "center",
+    ) -> None: ...
+    def panel(
+        self,
+        position: VecLike,
+        size: VecLike,
+        color: Optional[ColorLike] = None,
+        border: Optional[ColorLike] = None,
+        anchor: str = "center",
+    ) -> None: ...
+    def bar(
+        self,
+        position: VecLike,
+        size: VecLike,
+        value: float,
+        maximum: float = 1.0,
+        color: ColorLike = "#e53935",
+        background: ColorLike = "#000000a0",
+        border: Optional[ColorLike] = "#ffffff",
+        text: Optional[Any] = None,
+        anchor: str = "center",
+    ) -> None:
+        """Barra de vida, energía, tiempo...: se llena según ``value / maximum``."""
+    def button(
+        self,
+        text: Any,
+        position: VecLike,
+        size: VecLike = (220, 46),
+        anchor: str = "center",
+        selected: bool = False,
+        id: Optional[Any] = None,
+    ) -> bool:
+        """``True`` en el cuadro en que se hace clic en él."""
+    def menu(
+        self,
+        options: Sequence[Any],
+        position: Optional[VecLike] = None,
+        title: Optional[str] = None,
+        width: float = 280,
+        spacing: float = 58,
+        id: Optional[Any] = None,
+    ) -> Optional[int]:
+        """Menú vertical (ratón o teclado). Devuelve el número de la opción
+        elegida en este cuadro (0 la primera) o ``None``."""
+
+class _Save:
+    """Guardar datos entre partidas (récords, opciones, progreso). Cada nombre
+    es un archivo JSON en la carpeta ``partidas/`` del proyecto. Se guardan
+    números, textos, listas, diccionarios y ``Vec2`` (vuelven como ``[x, y]``)."""
+
+    def store(self, name: str, data: Any) -> None:
+        """Guarda ``data`` con ese nombre: ``Save.store("record", {"tiempo": 12.5})``."""
+    def load(self, name: str, default: Any = None) -> Any:
+        """Lo guardado con ese nombre, o ``default`` si no hay nada."""
+    def exists(self, name: str) -> bool: ...
+    def delete(self, name: str) -> None: ...
+
 Input: _Input
 Draw: _Draw
 Camera: _Camera
@@ -407,3 +494,5 @@ Scene: _Scene
 Time: _Time
 Audio: _Audio
 Game: _Game
+UI: _UI
+Save: _Save

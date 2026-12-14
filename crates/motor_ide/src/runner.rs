@@ -3,6 +3,7 @@
 //! El juego abre su propia ventana. Mientras corre, guardar en el IDE aplica
 //! los cambios al momento gracias a la recarga en caliente del motor.
 
+use std::ffi::OsString;
 use std::io::{BufRead, BufReader, Read, Write};
 use std::path::{Path, PathBuf};
 use std::process::{Child, ChildStdin, Command, Stdio};
@@ -50,8 +51,22 @@ pub struct GameRunner {
     /// Para mandarle órdenes al juego (`pausa`, `seguir`, `paso`).
     control: Option<ChildStdin>,
     paused: bool,
+    /// Otra orden de `motor` en marcha (como `export`).
+    task: Option<Child>,
     shared: Arc<Mutex<Shared>>,
     repaint: Arc<dyn Fn() + Send + Sync>,
+}
+
+/// Que los procesos hijos no abran una consola en Windows.
+fn no_window(cmd: &mut Command) {
+    #[cfg(windows)]
+    {
+        use std::os::windows::process::CommandExt;
+        const CREATE_NO_WINDOW: u32 = 0x0800_0000;
+        cmd.creation_flags(CREATE_NO_WINDOW);
+    }
+    #[cfg(not(windows))]
+    let _ = cmd;
 }
 
 impl GameRunner {
@@ -62,6 +77,7 @@ impl GameRunner {
             child: None,
             control: None,
             paused: false,
+            task: None,
             shared: Arc::default(),
             repaint: Arc::new(|| {}),
         }
@@ -93,12 +109,7 @@ impl GameRunner {
             // Las capturas automáticas son del IDE, no del juego.
             .env_remove("MOTOR_SCREENSHOT")
             .env_remove("MOTOR_SCREENSHOT_FRAME");
-        #[cfg(windows)]
-        {
-            use std::os::windows::process::CommandExt;
-            const CREATE_NO_WINDOW: u32 = 0x0800_0000;
-            cmd.creation_flags(CREATE_NO_WINDOW);
-        }
+        no_window(&mut cmd);
         let mut child = cmd
             .spawn()
             .map_err(|e| format!("no se pudo ejecutar {}: {e}", self.exe.display()))?;
@@ -114,6 +125,46 @@ impl GameRunner {
         self.paused = false;
         self.child = Some(child);
         Ok(())
+    }
+
+    /// Lanza otra orden de `motor` (como `export`) con su salida en la consola.
+    pub fn start_task(&mut self, args: &[OsString]) -> Result<(), String> {
+        if self.task.is_some() {
+            return Err("espera a que termine lo que está en marcha".to_owned());
+        }
+        let mut cmd = Command::new(&self.exe);
+        cmd.args(args)
+            .stdout(Stdio::piped())
+            .stderr(Stdio::piped())
+            .stdin(Stdio::null());
+        no_window(&mut cmd);
+        let mut child = cmd
+            .spawn()
+            .map_err(|e| format!("no se pudo ejecutar {}: {e}", self.exe.display()))?;
+        if let Some(out) = child.stdout.take() {
+            spawn_reader(out, self.shared.clone(), self.repaint.clone());
+        }
+        if let Some(err) = child.stderr.take() {
+            spawn_reader(err, self.shared.clone(), self.repaint.clone());
+        }
+        self.task = Some(child);
+        Ok(())
+    }
+
+    /// ¿Hay una orden en marcha?
+    pub fn task_running(&self) -> bool {
+        self.task.is_some()
+    }
+
+    /// Si la orden terminó: `Some(true)` si salió bien.
+    pub fn finish_task(&mut self) -> Option<bool> {
+        let done = match self.task.as_mut()?.try_wait() {
+            Ok(None) => return None,
+            Ok(Some(status)) => status.success(),
+            Err(_) => false,
+        };
+        self.task = None;
+        Some(done)
     }
 
     /// ¿Está el juego en pausa (desde el IDE)?
@@ -216,7 +267,7 @@ impl GameRunner {
 
 impl Drop for GameRunner {
     fn drop(&mut self) {
-        if let Some(mut child) = self.child.take() {
+        for mut child in [self.child.take(), self.task.take()].into_iter().flatten() {
             let _ = child.kill();
         }
     }

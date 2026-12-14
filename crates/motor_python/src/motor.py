@@ -31,6 +31,7 @@ from _motor import (
     Time,
     Vec2,
     _key_names,
+    _scripts_running,
 )
 
 __all__ = [
@@ -42,9 +43,11 @@ __all__ = [
     "Input",
     "Key",
     "Mouse",
+    "Save",
     "Scene",
     "Script",
     "Time",
+    "UI",
     "Vec2",
 ]
 
@@ -69,6 +72,229 @@ class Mouse:
     LEFT = "LEFT"
     RIGHT = "RIGHT"
     MIDDLE = "MIDDLE"
+
+
+_ANCHORS = {
+    "center": (0.0, 0.0),
+    "top_left": (0.5, 0.5),
+    "top": (0.0, 0.5),
+    "top_right": (-0.5, 0.5),
+    "left": (0.5, 0.0),
+    "right": (-0.5, 0.0),
+    "bottom_left": (0.5, -0.5),
+    "bottom": (0.0, -0.5),
+    "bottom_right": (-0.5, -0.5),
+}
+
+
+class _UI:
+    """Interfaz del juego: botones, menús, barras, paneles y textos.
+
+    Funciona como ``Draw``: se dibuja durante un cuadro, así que se llama en
+    cada ``on_update``. Usa coordenadas de la ventana (píxeles, origen arriba
+    a la izquierda, Y hacia abajo) y ``position`` es el centro del elemento,
+    o la esquina o el borde que diga ``anchor`` ("top_left", "bottom"...).
+
+    Los colores se pueden cambiar: ``UI.accent_color = "#ff8800"``.
+    """
+
+    font_size = 20
+    text_color = "#ffffff"
+    button_color = "#2b3245"
+    hover_color = "#3d4763"
+    accent_color = "#f5b942"
+    panel_color = "#10131cd9"
+    layer = 100
+
+    def __init__(self):
+        self._frame = -1
+        self._active = None
+        self._menus = {}
+        self._mouse = None
+        self._mouse_moved = False
+
+    def _begin(self):
+        frame = Time.frame
+        if frame != self._frame:
+            self._frame = frame
+            mouse = Input.mouse_screen()
+            self._mouse_moved = self._mouse is not None and (mouse - self._mouse).length() > 0.5
+            self._mouse = mouse
+            if not Input.mouse_down("LEFT") and not Input.mouse_released("LEFT"):
+                self._active = None
+
+    @staticmethod
+    def _box(position, size, anchor):
+        size = Vec2(size)
+        try:
+            fx, fy = _ANCHORS[anchor]
+        except KeyError:
+            raise ValueError(f"anchor no válido: {anchor!r}. Usa uno de: {', '.join(_ANCHORS)}") from None
+        return Vec2(position) + Vec2(size.x * fx, size.y * fy), size
+
+    @property
+    def center(self) -> Vec2:
+        """Centro de la ventana."""
+        w, h = Game.window_size
+        return Vec2(w / 2, h / 2)
+
+    def hovered(self, position, size, anchor="center") -> bool:
+        """¿Está el ratón sobre ese rectángulo?"""
+        center, size = self._box(position, size, anchor)
+        m = Input.mouse_screen()
+        return abs(m.x - center.x) <= size.x / 2 and abs(m.y - center.y) <= size.y / 2
+
+    def label(self, text, position, size=None, color=None, anchor="center"):
+        """Un texto en la pantalla."""
+        Draw.text(text, position, size or self.font_size, color or self.text_color,
+                  anchor=anchor, screen=True, layer=self.layer)
+
+    def panel(self, position, size, color=None, border=None, anchor="center"):
+        """Un rectángulo de fondo (para agrupar o para un cuadro de diálogo)."""
+        center, size = self._box(position, size, anchor)
+        Draw.rect(center, size, color or self.panel_color, screen=True, layer=self.layer)
+        if border:
+            Draw.rect_outline(center, size, border, 2, screen=True, layer=self.layer)
+
+    def bar(self, position, size, value, maximum=1.0, color="#e53935", background="#000000a0",
+            border="#ffffff", text=None, anchor="center"):
+        """Una barra que se llena según ``value`` / ``maximum`` (vida, energía,
+        tiempo...). ``text`` se escribe encima (por ejemplo ``f"{vida}/{maxima}"``)."""
+        center, size = self._box(position, size, anchor)
+        fraction = 0.0 if maximum <= 0 else max(0.0, min(1.0, value / maximum))
+        Draw.rect(center, size, background, screen=True, layer=self.layer)
+        if fraction > 0:
+            fill = Vec2(size.x * fraction, size.y)
+            Draw.rect(Vec2(center.x - size.x / 2 + fill.x / 2, center.y), fill, color,
+                      screen=True, layer=self.layer)
+        if border:
+            Draw.rect_outline(center, size, border, 2, screen=True, layer=self.layer)
+        if text is not None:
+            Draw.text(text, center, min(self.font_size, size.y * 0.8), self.text_color,
+                      screen=True, layer=self.layer)
+
+    def button(self, text, position, size=(220, 46), anchor="center", selected=False, id=None) -> bool:
+        """Un botón. Devuelve ``True`` en el cuadro en que se hace clic en él.
+
+        ``selected`` lo resalta (como cuando se elige con el teclado)."""
+        self._begin()
+        center, size = self._box(position, size, anchor)
+        key = id if id is not None else ("button", str(text))
+        over = self.hovered(center, size)
+        if over and Input.mouse_pressed("LEFT"):
+            self._active = key
+        pressing = self._active == key and Input.mouse_down("LEFT")
+        clicked = over and self._active == key and Input.mouse_released("LEFT")
+        if clicked:
+            self._active = None
+        color = self.button_color
+        if pressing:
+            color = self.accent_color
+        elif over or selected:
+            color = self.hover_color
+        Draw.rect(center, size, color, screen=True, layer=self.layer)
+        if selected or over:
+            Draw.rect_outline(center, size, self.accent_color, 2, screen=True, layer=self.layer)
+        Draw.text(text, center, self.font_size, "#10131c" if pressing else self.text_color,
+                  screen=True, layer=self.layer)
+        return clicked
+
+    def menu(self, options, position=None, title=None, width=280, spacing=58, id=None):
+        """Un menú vertical de botones que también se maneja con el teclado
+        (flechas o W/S para moverse, Enter o Espacio para elegir).
+
+        Devuelve el número de la opción elegida en este cuadro (0 la primera)
+        o ``None``::
+
+            eleccion = UI.menu(["Jugar", "Opciones", "Salir"], title="Mi juego")
+            if eleccion == 0:
+                Scene.load("escenas/nivel1.json")
+        """
+        self._begin()
+        options = [str(o) for o in options]
+        if not options:
+            return None
+        key = id if id is not None else ("menu", tuple(options))
+        selected = self._menus.get(key, 0) % len(options)
+        if Input.key_pressed(Key.DOWN) or Input.key_pressed(Key.S):
+            selected = (selected + 1) % len(options)
+        if Input.key_pressed(Key.UP) or Input.key_pressed(Key.W):
+            selected = (selected - 1) % len(options)
+        chosen = None
+        if Input.key_pressed(Key.ENTER) or Input.key_pressed(Key.SPACE):
+            chosen = selected
+        center = Vec2(position) if position is not None else self.center
+        top = center.y - spacing * (len(options) - 1) / 2
+        if title:
+            self.label(title, Vec2(center.x, top - spacing * 1.2), self.font_size * 1.8)
+        for i, text in enumerate(options):
+            pos = Vec2(center.x, top + i * spacing)
+            if self._mouse_moved and self.hovered(pos, (width, spacing * 0.8)):
+                selected = i
+            if self.button(text, pos, (width, spacing * 0.8), selected=i == selected, id=(key, i)):
+                chosen = i
+                selected = i
+        self._menus[key] = selected
+        return chosen
+
+
+UI = _UI()
+
+
+class _Save:
+    """Guardar datos entre partidas: récords, opciones, progreso...
+
+    Cada nombre es un archivo JSON en la carpeta ``partidas/`` del proyecto
+    (se puede abrir y leer). Se guardan números, textos, listas, diccionarios
+    y ``Vec2`` (que al cargar vuelven como listas ``[x, y]``)::
+
+        Save.store("record", {"tiempo": 12.5, "nombre": "Ana"})
+        record = Save.load("record", {"tiempo": None})
+    """
+
+    @staticmethod
+    def _path(name):
+        if not isinstance(name, str) or not name or not all(c.isalnum() or c in "_-" for c in name):
+            raise ValueError(f"nombre no válido para guardar: {name!r} (usa letras, números, _ y -)")
+        if not _root_dir:
+            raise RuntimeError("no hay ningún proyecto abierto")
+        return os.path.join(_root_dir, "partidas", name + ".json")
+
+    def store(self, name, data) -> None:
+        """Guarda ``data`` con ese nombre (sustituye lo que hubiera)."""
+        path = self._path(name)
+        text = json.dumps(data, default=_json_default, indent=2, ensure_ascii=False)
+        os.makedirs(os.path.dirname(path), exist_ok=True)
+        temp = path + ".tmp"
+        with open(temp, "w", encoding="utf-8") as f:
+            f.write(text + "\n")
+        os.replace(temp, path)
+
+    def load(self, name, default=None):
+        """Lo guardado con ese nombre, o ``default`` si no hay nada (o está roto)."""
+        path = self._path(name)
+        try:
+            with open(path, encoding="utf-8") as f:
+                return json.load(f)
+        except FileNotFoundError:
+            return default
+        except ValueError as e:
+            print(f"partidas/{name}.json no se puede leer ({e}); se usa el valor por defecto")
+            return default
+
+    def exists(self, name) -> bool:
+        """¿Hay algo guardado con ese nombre?"""
+        return os.path.isfile(self._path(name))
+
+    def delete(self, name) -> None:
+        """Borra lo guardado con ese nombre (si existe)."""
+        try:
+            os.remove(self._path(name))
+        except FileNotFoundError:
+            pass
+
+
+Save = _Save()
 
 
 class Script:
@@ -164,18 +390,20 @@ _HOOKS = (
 )
 
 _root = None
+_root_dir = None
 _project_paths = []
 
 
 def _set_root(root):
     """Carpeta del proyecto: se añade (con ``scripts/``) a la ruta de importación."""
-    global _root
+    global _root, _root_dir
     _unload_user_modules()
     for p in _project_paths:
         while p in sys.path:
             sys.path.remove(p)
     _project_paths.clear()
     _root = os.path.normcase(os.path.abspath(root))
+    _root_dir = os.path.abspath(root)
     for p in (os.path.join(root, "scripts"), root):
         sys.path.insert(0, p)
         _project_paths.append(p)
@@ -285,6 +513,96 @@ def _swap_class(obj):
     return False
 
 
+# --- Modo aula: límite de tiempo y módulos permitidos ------------------------------
+
+
+class ScriptTimeout(BaseException):
+    """Un script tardó demasiado en un cuadro (seguramente, un bucle infinito).
+
+    Hereda de ``BaseException`` para que un ``except Exception`` no la oculte."""
+
+
+_time_limit = 0.0
+
+
+def _timeout_signal():
+    import signal
+
+    return getattr(signal, "SIGBREAK", None) or signal.SIGUSR2
+
+
+def _install_time_limit(seconds):
+    """Prepara la interrupción de scripts lentos. ``False`` si no se puede
+    (Python no arrancó en este hilo)."""
+    import signal
+
+    global _time_limit
+    _time_limit = seconds
+    try:
+        signal.signal(_timeout_signal(), _on_time_limit)
+    except ValueError:
+        return False
+    return True
+
+
+def _on_time_limit(signum, frame):
+    if _scripts_running():
+        raise ScriptTimeout(
+            f"el script lleva más de {_time_limit:g} s sin terminar este cuadro y se ha detenido"
+        )
+
+
+def _interrupt():
+    import _thread
+
+    _thread.interrupt_main(_timeout_signal())
+
+
+_import_original = None
+_allowed_modules = None
+
+
+def _set_allowed_modules(modules):
+    """Modo aula: solo se pueden importar estos módulos (además de ``motor`` y
+    los scripts del proyecto). ``None``: todos."""
+    import builtins
+
+    global _import_original, _allowed_modules
+    if modules is None:
+        _allowed_modules = None
+        return
+    if _import_original is None:
+        _import_original = builtins.__import__
+        builtins.__import__ = _guarded_import
+    _allowed_modules = set(modules) | {"motor"}
+
+
+def _is_project_module(top):
+    if not _root:
+        return False
+    for base in (os.path.join(_root, "scripts"), _root):
+        if os.path.isfile(os.path.join(base, top + ".py")) or os.path.isdir(os.path.join(base, top)):
+            return True
+    return False
+
+
+def _guarded_import(name, globals=None, locals=None, fromlist=(), level=0):
+    if (
+        _allowed_modules is not None
+        and level == 0
+        and globals is not None
+        and _is_user_file(globals.get("__file__"))
+    ):
+        top = name.partition(".")[0]
+        if top not in _allowed_modules and not _is_project_module(top):
+            allowed = ", ".join(sorted(_allowed_modules))
+            raise ImportError(
+                f"en esta clase no se usa el módulo '{top}'. Se pueden usar: {allowed} "
+                "y los scripts del proyecto"
+            )
+    return _import_original(name, globals, locals, fromlist, level)
+
+
 class _PrintCapture:
     """Sustituye a ``sys.stdout`` cuando la salida estándar no es para el
     juego (por ejemplo, en el servidor MCP): guarda cada línea de ``print()``."""
@@ -344,13 +662,43 @@ def _script_info(obj):
     return f"{cls.__module__}.{cls.__qualname__}", json.dumps(safe)
 
 
-def _to_json(obj):
-    def default(o):
-        if isinstance(o, Vec2):
-            return [o.x, o.y]
-        raise TypeError(f"{type(o).__name__} no se puede guardar en JSON")
+def _runtime_info():
+    """Dónde está este Python: lo usa ``motor export`` para copiarlo junto al juego."""
+    import sysconfig
 
-    return json.dumps(obj, default=default)
+    library = ""
+    if os.name == "nt":
+        import _winapi
+
+        library = _winapi.GetModuleFileName(sys.dllhandle)
+    else:
+        try:
+            with open("/proc/self/maps") as maps:
+                for line in maps:
+                    if "libpython" in line:
+                        library = line.split(None, 5)[-1].strip()
+                        break
+        except OSError:
+            pass
+    return (
+        sys.version_info[0],
+        sys.version_info[1],
+        library,
+        sysconfig.get_paths()["stdlib"],
+        sys.base_prefix,
+    )
+
+
+def _json_default(o):
+    if isinstance(o, Vec2):
+        return [o.x, o.y]
+    if isinstance(o, (set, tuple)):
+        return list(o)
+    raise TypeError(f"{type(o).__name__} no se puede guardar (solo números, textos, listas, diccionarios y Vec2)")
+
+
+def _to_json(obj):
+    return json.dumps(obj, default=_json_default)
 
 
 _HINTS = {
@@ -370,6 +718,9 @@ _HINTS = {
     "RecursionError": "una función se llama a sí misma sin parar.",
     "UnboundLocalError": "se usa una variable antes de darle valor dentro de la función. "
     "Si es un campo del script, escribe self.nombre.",
+    "ScriptTimeout": "seguramente es un bucle que nunca termina: revisa la condición del "
+    "while (algo dentro del bucle tiene que hacer que deje de cumplirse). Recuerda que "
+    "on_update ya se repite en cada cuadro: no hace falta un while para que algo se mueva.",
 }
 
 
@@ -444,6 +795,7 @@ def _format_error(exc):
                 lines.append("    " + f.line.strip())
         # format_exception_only añade sugerencias ("Did you mean: 'velocidad'?").
         last = "".join(traceback.format_exception_only(type(exc), exc)).strip()
+        last = last.replace("motor.ScriptTimeout:", "ScriptTimeout:")
         lines.append(last.replace("Did you mean:", "¿Quisiste decir"))
     hint = _HINTS.get(type(exc).__name__)
     if hint:

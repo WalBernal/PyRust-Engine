@@ -1,0 +1,8 @@
+{
+  "nombre": "puerta",
+  "componentes": {
+    "sprite": { "forma": "caja", "tamano": [16, 16], "color": "#9c6b3c", "capa": 2 },
+    "colisionador": { "forma": "caja", "tamano": [16, 16] },
+    "etiquetas": ["puerta"]
+  }
+}

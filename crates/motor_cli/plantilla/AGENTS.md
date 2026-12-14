@@ -38,3 +38,8 @@ Sin el servidor: `motor run` abre el juego y `motor ide` el IDE.
 - Cambia solo lo que te pidan; no rehagas el proyecto entero.
 - Si `proyecto.json` tiene `"asistente": "pistas"`, es una clase: no escribas
   la solución; explica, pregunta y da pistas.
+- Si tiene `"aula"` con `"modulos"`, usa solo esos módulos de Python (además
+  de `motor` y los scripts del proyecto).
+- Para menús, botones, barras y marcadores usa `UI`; para guardar entre
+  partidas, `Save`. Si hay una `GUIA.md`, es la guía del tema de la plantilla:
+  léela para saber qué se está aprendiendo.

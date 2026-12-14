@@ -58,6 +58,9 @@ pub struct Project {
     /// Cómo ayuda un asistente de IA conectado al proyecto (`motor mcp`).
     #[serde(rename = "asistente", default)]
     pub assistant: AssistantMode,
+    /// Modo aula: límites para los scripts de los alumnos.
+    #[serde(rename = "aula", default)]
+    pub classroom: Option<Classroom>,
     /// Carpeta del proyecto (no se lee del JSON).
     #[serde(skip)]
     pub root: PathBuf,
@@ -73,6 +76,37 @@ pub enum AssistantMode {
     /// Modo docente: explica y da pistas, pero no cambia archivos.
     #[serde(rename = "pistas")]
     Hints,
+}
+
+/// Modo aula (`"aula"` en `proyecto.json`):
+///
+/// ```json
+/// "aula": { "tiempo_maximo": 1, "modulos": ["math", "random"] }
+/// ```
+#[derive(Debug, Clone, PartialEq, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct Classroom {
+    /// Segundos que pueden tardar los scripts en un cuadro antes de cortarlos
+    /// (un bucle infinito). Sin modo aula, el límite es de 5 s.
+    #[serde(rename = "tiempo_maximo", default = "default_classroom_limit")]
+    pub time_limit: f32,
+    /// Módulos de Python que se pueden importar (además de `motor` y los
+    /// scripts del proyecto). Sin la lista, todos.
+    #[serde(rename = "modulos", default)]
+    pub modules: Option<Vec<String>>,
+}
+
+fn default_classroom_limit() -> f32 {
+    2.0
+}
+
+impl Project {
+    /// Segundos que pueden tardar los scripts en un cuadro.
+    pub fn time_limit(&self) -> f32 {
+        self.classroom
+            .as_ref()
+            .map_or(5.0, |c| c.time_limit.max(0.05))
+    }
 }
 
 /// Cámara del proyecto: `{ "alto": 360 }` (siempre se ven 360 unidades de

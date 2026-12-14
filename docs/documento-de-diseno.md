@@ -135,7 +135,7 @@ Así funciona desde la Etapa 3 (ver `examples/mazmorra` y la plantilla de `motor
 - **Hot reload:** se guarda el `.py` y el juego se actualiza sin reiniciar (conservando el estado cuando sea posible).
 - **Stubs `.pyi` generados** desde Rust → autocompletado y ayuda en el IDE (Etapa 5) y en VS Code/Antigravity, y contexto preciso para la IA.
 - **Errores amigables:** traza de Python con el archivo y línea del alumno, sin ruido de Rust; el juego se pausa en lugar de cerrarse.
-- **Modo "aula":** límites de tiempo por script y lista de módulos permitidos *(pendiente)*.
+- **Modo "aula"** (✅ Etapa 7): `"aula": {"tiempo_maximo": 2, "modulos": [...]}` en `proyecto.json`. Un script que tarda demasiado en un cuadro se detiene con su línea y una pista, y solo se pueden importar los módulos de la lista (más `motor` y los scripts del proyecto).
 
 ### 6.3 Regla de rendimiento
 
@@ -181,10 +181,11 @@ Uso docente: modo en que la IA **explica y da pistas** en vez de escribir la sol
 
 ## 9. Uso educativo
 
-- **Plantillas** por tema: movimiento, colisiones, máquinas de estado, IA de enemigos, UI, guardado.
-- **Guías progresivas**: cada guía es un mini-juego terminado al final de la clase.
+- **Plantillas** por tema (✅ Etapa 7): movimiento, colisiones, máquinas de estado, IA de enemigos, UI, guardado. Se eligen en «Nuevo juego» o con `motor new --plantilla <tema>`.
+- **Guías progresivas**: cada guía es un mini-juego terminado al final de la clase. Cada plantilla trae una `GUIA.md` con qué se aprende, cómo funciona, qué probar y retos de menos a más.
 - **El motor como temario avanzado**: módulos del motor (game loop, ECS, batching de sprites) documentados para enseñar arquitectura de motores.
-- **Entrega de proyectos**: `motor export` genera un ejecutable o un `.zip` evaluable.
+- **Entrega de proyectos**: `motor export` (o el botón **Exportar**) genera un ejecutable o un `.zip` evaluable (✅ Etapa 7).
+- **Ordenadores de clase**: `motor empaquetar` prepara una carpeta con el IDE, el comando y Python, sin instalar nada (✅ Etapa 7).
 
 ## 10. Roadmap por etapas
 
@@ -286,12 +287,20 @@ Se hace **antes** que la IA y el piloto en clase por dos razones:
   - **Hito** comprobado con una prueba automática (`crates/motor_cli/tests/mcp.rs`) que habla con `motor mcp` como un agente: crea el script del guardia, lo coloca, lo ejecuta y verifica que va y vuelve; después provoca un error, lo ve con su línea y deshace el cambio.
   - **Pendiente:** el panel de asistente dentro del IDE (opcional), `run_tests` y `profile_frame`, simular el ratón en `ejecutar_juego` y un límite de tiempo por script dentro del juego (llegará con el modo «aula» de la Etapa 7). Probar el hito con agentes reales (Claude Code, Gemini CLI) en un proyecto de clase.
 
-### Etapa 7 — Exportación y piloto en clase (1 mes)
+### Etapa 7 — Exportación y piloto en clase (1 mes) ✅ completada (falta el taller)
 - `motor export` y botón **Exportar** en el IDE → ejecutable Windows/Linux con assets empaquetados (Python embebido).
 - Instalador o `.zip` del IDE para alumnos, con Python incluido, para que no haya que instalar nada más.
 - UI de juego básica (botones, menús, barras de vida).
 - Modo «aula» (§6.2) y plantillas por tema (§9).
 - **Hito:** primer curso/taller real con alumnos; recoger feedback (sobre todo del IDE).
+- **Resultado:**
+  - **Exportar:** `motor export [carpeta] [--destino] [--zip]` y el botón **Exportar** del IDE (que antes revisa el proyecto, como al ejecutar) crean una carpeta con el juego en `juego/` (sin `typings/`, `partidas/`, `AGENTS.md`...), el ejecutable con el nombre del juego y **Python incluido**. En Windows: `python3XX.dll`, `vcruntime`, la biblioteca estándar en un zip (sin pruebas, `tkinter`, `idlelib`...) y un `python3XX._pth`, que aísla a Python de cualquier otro instalado (unos 18 MB). En Linux: `libpython` en `lib/`, la biblioteca estándar en `python/` y un `.sh` que fija `LD_LIBRARY_PATH` y `PYTHONHOME`. El ejecutable es `motor-ide`, un segundo binario de `motor_cli` sin ventana de consola: sin argumentos, si encuentra el marcador `.exportado-con-motor` a su lado, juega; si no, abre el IDE. Sin consola, los errores van a `motor-error.txt`. Exportar otra vez reemplaza la exportación anterior, pero nunca vacía una carpeta ajena. El zip se escribe con un módulo propio (`flate2` + `crc32fast`).
+  - **Paquete para clase:** `motor empaquetar [carpeta] [--ejemplos <carpeta>] [--zip]` reúne `Motor IDE.exe`, `motor.exe` y el mismo Python. Exportar desde el paquete copia su Python. La bienvenida del IDE muestra los ejemplos del paquete. El flujo de GitHub Actions «Paquete para clase» (manual o con etiquetas `v*`) lo genera para Windows y Linux. Se eligió una carpeta o zip portátil en vez de un instalador: se copia a un pendrive o a una carpeta compartida y no pide permisos de administrador.
+  - **UI de juego:** `UI` en Python, de modo inmediato como `Draw` y en píxeles de la ventana: `label`, `panel`, `bar`, `button` (el clic cuenta al soltar sobre el mismo botón) y `menu` (ratón o flechas/WASD + Enter; devuelve la opción elegida). Colores y tamaño se cambian con atributos (`UI.accent_color`...). Está escrita en Python sobre `Draw` e `Input`, así que sirve también para leerla en clase.
+  - **Guardar:** `Save.store/load/exists/delete` guardan JSON (con escritura atómica) en `partidas/` del proyecto.
+  - **Modo aula:** un hilo vigilante de Rust mide cuánto lleva cada llamada a los scripts. Si pasa del límite, interrumpe el hilo principal de Python con una señal (`_thread.interrupt_main`) y el script recibe `ScriptTimeout`, que hereda de `BaseException` para que un `except Exception` no la trague. Funciona en `motor run`, en el juego exportado y en `ejecutar_juego` del MCP. Los módulos permitidos se comprueban con un `__import__` propio (solo para imports de los scripts del alumno) y el IDE los marca antes de ejecutar.
+  - **Plantillas por tema:** `plantillas/<tema>/` añade o sustituye archivos de la básica: `movimiento`, `colisiones`, `estados`, `enemigos`, `interfaz` y `guardado`, cada una con `GUIA.md`. La bienvenida del IDE tiene un selector de plantilla y abre la guía al crear el proyecto. Una prueba (`tests/plantillas.rs`) crea cada plantilla, la revisa como el IDE y la ejecuta sin ventana con teclas simuladas.
+  - **Pendiente:** el taller con alumnos (el hito), un instalador `.msi` si hiciera falta, firmar el ejecutable (Windows SmartScreen avisa de programas sin firmar) y un paquete para macOS.
 
 ### Etapa 8 — Optimización (continua)
 - Profiling con Tracy, sistemas en paralelo (scheduler multihilo), culling, instancing, pools de memoria.

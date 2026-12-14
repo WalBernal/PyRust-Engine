@@ -200,6 +200,35 @@ fn un_agente_crea_un_enemigo_que_patrulla() {
         std::fs::read_to_string(dir.join("scripts").join("guardia.py")).unwrap(),
         GUARDIA
     );
+    // Modo aula: un bucle infinito se corta con un error que señala la línea.
+    let config = std::fs::read_to_string(dir.join("proyecto.json")).unwrap();
+    let config = config.trim_end().trim_end_matches('}').to_owned()
+        + ",\n  \"aula\": { \"tiempo_maximo\": 0.5, \"modulos\": [\"math\"] }\n}\n";
+    mcp.ok(
+        "escribir_archivo",
+        json!({ "ruta": "proyecto.json", "contenido": config }),
+    );
+    mcp.ok(
+        "escribir_archivo",
+        json!({ "ruta": "scripts/guardia.py", "contenido": GUARDIA.replace(
+            "        x = self.position.x\n",
+            "        x = self.position.x\n        while x > 0:\n            pass\n",
+        ) }),
+    );
+    let started = std::time::Instant::now();
+    let report = mcp.ok("ejecutar_juego", json!({ "segundos": 1 }));
+    assert!(started.elapsed().as_secs_f32() < 10.0);
+    assert!(
+        report.contains("ScriptTimeout") && report.contains("línea 17") && report.contains("bucle"),
+        "{report}"
+    );
+    // Y un módulo fuera de la lista se avisa antes de ejecutar.
+    mcp.ok(
+        "escribir_archivo",
+        json!({ "ruta": "scripts/guardia.py", "contenido": format!("import random\n{GUARDIA}") }),
+    );
+    let report = mcp.ok("ejecutar_juego", json!({ "segundos": 0.2 }));
+    assert!(report.contains("no se usa el módulo «random»"), "{report}");
     let (text, error) = mcp.tool(
         "escribir_archivo",
         json!({ "ruta": "../fuera.py", "contenido": "x" }),

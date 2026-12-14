@@ -92,5 +92,19 @@ class Limo(Script):
 
 Otros eventos: `on_fixed_update(dt)`, `on_collision_end(otra)`, `on_destroy()`. En el script:
 `self.position`, `self.velocity`, `self.entity` (la `Entity`), `self.destroy()`. La API completa
-(`Input`, `Draw`, `Scene`, `Camera`, `Audio`, `Time`, `Game`, `Vec2`, `Entity`, `Key`) está en
-`typings/motor.pyi` (herramienta `referencia_api`). `print()` sale en la consola y en `ejecutar_juego`.
+(`Input`, `Draw`, `Scene`, `Camera`, `Audio`, `Time`, `Game`, `Vec2`, `Entity`, `Key`, `UI`,
+`Save`) está en `typings/motor.pyi` (herramienta `referencia_api`). `print()` sale en la consola y
+en `ejecutar_juego`.
+
+- **Interfaz** (menús, botones, barras, marcadores): `UI`, en píxeles de la ventana y dentro de
+  `on_update` (se dibuja cada cuadro). `UI.menu(["Jugar", "Salir"])` devuelve el número elegido
+  (o `None`); `UI.button(...)` devuelve `True` al hacer clic; `UI.bar(pos, tamaño, valor, maximo)`.
+- **Guardar** entre partidas: `Save.store("nombre", datos)` y `Save.load("nombre", defecto)`
+  (JSON en `partidas/`).
+
+## Modo aula (`proyecto.json`)
+
+`"aula": {"tiempo_maximo": 2, "modulos": ["math", "random"]}`: un script que tarda más de
+`tiempo_maximo` segundos en un cuadro se detiene con `ScriptTimeout` (suele ser un bucle infinito:
+`on_update` ya se repite cada cuadro), y solo se pueden importar los módulos de la lista, `motor`
+y los scripts del proyecto. Respeta la lista: no propongas otros módulos.

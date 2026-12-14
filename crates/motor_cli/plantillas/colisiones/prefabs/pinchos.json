@@ -1,0 +1,8 @@
+{
+  "nombre": "pinchos",
+  "componentes": {
+    "sprite": { "forma": "caja", "tamano": [14, 6], "color": "#c9d1e0", "capa": 2 },
+    "colisionador": { "forma": "caja", "tamano": [12, 6], "sensor": true },
+    "etiquetas": ["pinchos"]
+  }
+}
