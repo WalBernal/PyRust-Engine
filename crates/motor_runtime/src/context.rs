@@ -98,7 +98,7 @@ impl Context {
     }
 
     /// Contexto sin ventana, GPU ni sonido, para pruebas automáticas y
-    /// herramientas. Funciona todo salvo cargar imágenes y fuentes.
+    /// herramientas. Funciona todo, pero no se dibuja nada: las imágenes solo se\n    /// comprueban (y se lee su tamaño) y las fuentes no se cargan.
     ///
     /// `fixed_hz` es la frecuencia de los pasos fijos (60 en un juego normal).
     pub fn headless(assets_dir: impl AsRef<Path>, fixed_hz: u32) -> Self {
@@ -201,9 +201,13 @@ impl Context {
 
     /// Carga una imagen de la carpeta de assets (solo la primera vez; luego
     /// devuelve la misma). Se recarga sola al guardarla si hay recarga en caliente.
+    /// Sin ventana ([`Context::headless`]) solo comprueba que la imagen existe y
+    /// devuelve la textura blanca.
     pub fn texture(&mut self, path: &str) -> Result<TextureId, TextureError> {
-        let renderer = self.renderer.as_mut().ok_or(TextureError::NotReady)?;
-        self.assets.texture(renderer, path, None)
+        match self.renderer.as_mut() {
+            Some(renderer) => self.assets.texture(renderer, path, None),
+            None => self.assets.texture_headless(path).map(|(id, _)| id),
+        }
     }
 
     /// Como [`Context::texture`], eligiendo el filtro.
@@ -212,8 +216,10 @@ impl Context {
         path: &str,
         filter: TextureFilter,
     ) -> Result<TextureId, TextureError> {
-        let renderer = self.renderer.as_mut().ok_or(TextureError::NotReady)?;
-        self.assets.texture(renderer, path, Some(filter))
+        match self.renderer.as_mut() {
+            Some(renderer) => self.assets.texture(renderer, path, Some(filter)),
+            None => self.assets.texture_headless(path).map(|(id, _)| id),
+        }
     }
 
     /// Carga un sonido (WAV u OGG) de la carpeta de assets.

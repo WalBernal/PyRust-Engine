@@ -55,9 +55,24 @@ pub struct Project {
     /// Sincronización vertical.
     #[serde(default = "yes")]
     pub vsync: bool,
+    /// Cómo ayuda un asistente de IA conectado al proyecto (`motor mcp`).
+    #[serde(rename = "asistente", default)]
+    pub assistant: AssistantMode,
     /// Carpeta del proyecto (no se lee del JSON).
     #[serde(skip)]
     pub root: PathBuf,
+}
+
+/// Cómo ayuda un asistente de IA (`"asistente"` en `proyecto.json`).
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Deserialize)]
+pub enum AssistantMode {
+    /// Puede leer, cambiar y ejecutar todo el proyecto.
+    #[default]
+    #[serde(rename = "libre")]
+    Free,
+    /// Modo docente: explica y da pistas, pero no cambia archivos.
+    #[serde(rename = "pistas")]
+    Hints,
 }
 
 /// Cámara del proyecto: `{ "alto": 360 }` (siempre se ven 360 unidades de
@@ -191,6 +206,12 @@ mod tests {
         assert_eq!(p.title, "X");
         assert_eq!(p.gravity, [0.0, 0.0]);
         assert_eq!(p.window, [1280, 720]);
+        assert_eq!(p.assistant, AssistantMode::Free);
+        let hints = Project::from_json(
+            r#"{ "escena": "a.json", "asistente": "pistas" }"#,
+            Path::new("."),
+        );
+        assert_eq!(hints.unwrap().assistant, AssistantMode::Hints);
         let config = p.app_config(true);
         assert_eq!(
             config.camera.scaling,

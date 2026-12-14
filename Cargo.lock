@@ -2224,7 +2224,9 @@ name = "motor_cli"
 version = "0.1.0"
 dependencies = [
  "motor_ide",
+ "motor_mcp",
  "motor_python",
+ "serde_json",
 ]
 
 [[package]]
@@ -2246,6 +2248,17 @@ dependencies = [
  "image",
  "log",
  "rfd",
+ "serde_json",
+]
+
+[[package]]
+name = "motor_mcp"
+version = "0.1.0"
+dependencies = [
+ "log",
+ "motor_ide",
+ "motor_python",
+ "motor_runtime",
  "serde_json",
 ]
 

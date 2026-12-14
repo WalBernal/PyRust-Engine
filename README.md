@@ -27,6 +27,16 @@ Diseño y roadmap completos: [docs/documento-de-diseno.md](docs/documento-de-dis
 
 ## Estado
 
+### Etapa 6 — IA y herramientas ✅
+
+- **`motor mcp mi_juego`** es un servidor [MCP](https://modelcontextprotocol.io) (`crates/motor_mcp`): cualquier agente de IA compatible (Claude Code, Gemini CLI, Antigravity, Claude Desktop...) puede trabajar en el juego con las mismas operaciones que el IDE. Ver [Usar un asistente de IA](#usar-un-asistente-de-ia).
+- **`ejecutar_juego`** simula el juego **sin ventana** (pulsando teclas si se pide) y devuelve los errores con archivo, línea y pista, lo que escribe `print()`, las posiciones de las entidades que se siguen y el estado final (con los campos de cada script). Así el agente comprueba sus cambios. `captura` devuelve una imagen del juego.
+- Herramientas de escena: `ver_escena` (mapa con filas y columnas numeradas), `pintar_mapa`, `editar_leyenda`, `colocar_entidad`, `editar_entidad` y `quitar_entidad`. Cada cambio se revisa al guardarlo, como en el IDE.
+- **El IDE muestra en vivo lo que hace el agente**: lo anuncia en la consola, recarga el archivo y, en «Cambios del agente» (abajo a la derecha), permite abrir o **deshacer** cada cambio.
+- **Modo docente**: con `"asistente": "pistas"` en `proyecto.json`, el agente solo puede leer, revisar y ejecutar, y recibe la instrucción de explicar y dar pistas en vez de escribir la solución.
+- Los proyectos nuevos traen `AGENTS.md` (y `CLAUDE.md`) con las reglas del proyecto y `.mcp.json` para que Claude Code encuentre el servidor solo. En el repositorio, [`llms.txt`](llms.txt) resume el motor para los modelos.
+- Hito comprobado en una prueba automática (`crates/motor_cli/tests/mcp.rs`): un agente crea un enemigo que patrulla entre dos puntos, lo coloca, lo ejecuta y verifica que va y vuelve.
+
 ### Etapa 5 — IDE v2 ✅
 
 - **Bienvenida**: proyectos recientes, «Abrir carpeta…» y «Nuevo juego» (con la plantilla). `motor ide` sin argumentos la muestra; el IDE recuerda el tema, los recientes y el tamaño de la ventana.
@@ -142,6 +152,25 @@ class Jugador(Script):
 Un proyecto tiene `proyecto.json` (título, ventana, cámara, gravedad), `escenas/`, `prefabs/`, `scripts/`, `imagenes/` y `sonidos/`. En la escena, un script se asigna como componente: `"script": "jugador.Jugador"`, o `{"clase": "jugador.Jugador", "velocidad": 200}` para cambiar sus campos.
 
 Otras opciones: `motor ide mi_juego scripts/jugador.py` (abre ese archivo), `motor run --escena escenas/otra.json`, `motor run --sin-recarga` y `motor stubs` (solo actualiza `typings/motor.pyi`). Sin instalarlo, también funciona `cargo run -p motor_cli -- ide mi_juego`.
+
+## Usar un asistente de IA
+
+`motor mcp <carpeta>` arranca un servidor MCP para ese proyecto (necesita el comando `motor` instalado con `cargo install --path crates/motor_cli`).
+
+- **Claude Code**: los proyectos creados con `motor new` (o desde el IDE) ya traen `.mcp.json`. Abre Claude Code en la carpeta del juego y acepta el servidor `motor`. En un proyecto más antiguo: `claude mcp add motor -- motor mcp .`
+- **Gemini CLI**: en `.gemini/settings.json` del proyecto, `{ "mcpServers": { "motor": { "command": "motor", "args": ["mcp", "."] } } }`.
+- **Otros clientes** (Antigravity, Claude Desktop...): un servidor *stdio* con el comando `motor` y los argumentos `["mcp", "<ruta del proyecto>"]`.
+
+Prueba a pedirle: «crea un enemigo que patrulle entre dos puntos y comprueba que funciona». Con el IDE abierto verás cada cambio al momento y podrás deshacerlo. Para una clase, pon `"asistente": "pistas"` en `proyecto.json`: el asistente explicará y dará pistas, pero no cambiará archivos.
+
+| Herramienta | Qué hace |
+|---|---|
+| `info_proyecto`, `referencia_api`, `leer_archivo`, `ver_escena` | Conocer el proyecto, la API de Python y los formatos JSON |
+| `revisar_proyecto` | La misma revisión que hace el IDE antes de ejecutar |
+| `ejecutar_juego`, `captura` | Ejecutar sin ventana (con teclas simuladas) y ver una imagen |
+| `escribir_archivo`, `crear_script`, `crear_escena` | Crear y cambiar archivos (se revisan al guardarlos) |
+| `pintar_mapa`, `editar_leyenda`, `colocar_entidad`, `editar_entidad`, `quitar_entidad` | Editar escenas |
+| `historial_cambios`, `deshacer_cambio` | Ver y deshacer los cambios del agente |
 
 ## Ejemplos
 
@@ -273,8 +302,9 @@ crates/
   motor_audio/    sonido y música (kira)
   motor_runtime/  ventana, bucle de juego, input, assets con recarga en caliente, `Context` y trait `Game`
   motor_python/   Python incrustado (PyO3): módulo `motor`, scripts, recarga, errores y stub `.pyi`
-  motor_ide/      IDE (egui): código, sprites, mapas, consola y ejecución del juego
-  motor_cli/      comando `motor` (new, ide, run, stubs) y plantilla de proyecto
+  motor_ide/      IDE (egui): código, sprites, mapas, consola, ejecución y cambios del agente
+  motor_mcp/      servidor MCP para agentes de IA: herramientas, ejecución sin ventana, capturas
+  motor_cli/      comando `motor` (new, ide, run, mcp, stubs) y plantilla de proyecto
 examples/
   mazmorra/       Etapa 3: juego top-down solo en Python (proyecto de `motor`, no de Cargo)
   hola_ventana/   Etapa 0
@@ -286,9 +316,9 @@ tools/
   generar_assets/ pixel art (PNG) y sonidos (WAV) de los ejemplos, generados por código
 docs/
   documento-de-diseno.md
+llms.txt          resumen del motor para modelos de lenguaje
 ```
 
 ## Siguiente
 
-- **Etapa 6 — IA y herramientas**: servidor MCP con las mismas operaciones que el IDE, para que un agente pueda crear, ejecutar y probar juegos.
 - **Etapa 7 — Exportación y piloto en clase**: `motor export`, IDE instalable con Python incluido.

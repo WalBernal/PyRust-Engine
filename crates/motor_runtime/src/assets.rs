@@ -63,6 +63,8 @@ pub struct Assets {
     /// `Nearest` conserva los píxeles nítidos (*pixel art*).
     pub default_filter: TextureFilter,
     textures: HashMap<String, (TextureId, TextureFilter)>,
+    /// Sin ventana: tamaño de las imágenes que se han pedido.
+    headless_sizes: HashMap<String, (u32, u32)>,
     sounds: HashMap<String, SoundId>,
     prefabs: HashMap<String, Value>,
     hot: Option<HotReload>,
@@ -92,6 +94,7 @@ impl Assets {
             root,
             default_filter: TextureFilter::Linear,
             textures: HashMap::new(),
+            headless_sizes: HashMap::new(),
             sounds: HashMap::new(),
             prefabs: HashMap::new(),
             hot,
@@ -135,6 +138,26 @@ impl Assets {
         let id = renderer.load_texture(self.path(&key), filter)?;
         self.textures.insert(key, (id, filter));
         Ok(id)
+    }
+
+    /// Sin ventana no hay tarjeta gráfica: se comprueba que la imagen existe y
+    /// se lee su tamaño (lo necesitan las hojas de sprites), pero se usa la
+    /// textura blanca, porque no se dibuja nada.
+    pub(crate) fn texture_headless(
+        &mut self,
+        path: &str,
+    ) -> Result<(TextureId, (u32, u32)), TextureError> {
+        let key = normalize(path);
+        if let Some(&size) = self.headless_sizes.get(&key) {
+            return Ok((TextureId::WHITE, size));
+        }
+        let full = self.path(&key);
+        let size = image::image_dimensions(&full).map_err(|e| match e {
+            image::ImageError::IoError(io) => TextureError::Io(full.clone(), io),
+            other => TextureError::Decode(other),
+        })?;
+        self.headless_sizes.insert(key, size);
+        Ok((TextureId::WHITE, size))
     }
 
     pub(crate) fn sound(&mut self, audio: &mut Audio, path: &str) -> Result<SoundId, AudioError> {
@@ -219,16 +242,17 @@ impl Assets {
 /// Adaptador para que las escenas carguen imágenes y prefabs con el gestor.
 pub(crate) struct SceneLoader<'a> {
     pub assets: &'a mut Assets,
-    /// `None` en un contexto sin ventana: entonces no se pueden cargar imágenes.
+    /// `None` en un contexto sin ventana: las imágenes solo se comprueban.
     pub renderer: Option<&'a mut Renderer>,
 }
 
 impl SceneAssets for SceneLoader<'_> {
     fn texture(&mut self, path: &str) -> Result<(TextureId, (u32, u32)), String> {
         let Some(renderer) = self.renderer.as_deref_mut() else {
-            return Err(format!(
-                "{path}: no se pueden cargar imágenes sin ventana (el renderizador no está listo)"
-            ));
+            return self
+                .assets
+                .texture_headless(path)
+                .map_err(|e| format!("{path}: {e}"));
         };
         let id = self
             .assets

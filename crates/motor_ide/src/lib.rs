@@ -15,23 +15,25 @@
 //! La idea es la de las "consolas de fantasía" (todo en un sitio), pero para
 //! juegos de cualquier resolución y con el motor completo detrás.
 
-mod api;
+mod agent;
+pub mod api;
 mod app;
-mod check;
+pub mod check;
 mod code;
 mod config;
 mod highlight;
 mod history;
 mod icons;
-mod json_fmt;
+pub mod journal;
+pub mod json_fmt;
 mod maps;
 mod pixels;
-mod project;
+pub mod project;
 mod runner;
 mod sprites;
 mod status;
 mod theme;
-mod tilemap;
+pub mod tilemap;
 mod tree;
 #[cfg(test)]
 mod ui_tests;

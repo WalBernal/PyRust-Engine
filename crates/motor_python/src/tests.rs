@@ -545,3 +545,61 @@ fn revisar_sintaxis_sin_ejecutar() {
     let e = check("s = \"hola\n").unwrap();
     assert_eq!(e.message, "faltan las comillas que cierran el texto");
 }
+
+#[test]
+fn inspeccionar_un_juego_sin_ventana() {
+    let _lock = PYTHON.lock().unwrap_or_else(|e| e.into_inner());
+    let p = TempProject::new(
+        "inspeccion",
+        &[
+            ("proyecto.json", &project_json("escenas/a.json")),
+            (
+                "escenas/a.json",
+                r#"{ "entidades": [
+                    { "nombre": "guardia", "posicion": [0, 0], "componentes": {
+                        "etiquetas": ["enemigo"],
+                        "script": { "clase": "insp_guardia.Guardia", "velocidad": 30 } } },
+                    { "posicion": [5, 5], "componentes": {} }
+                ] }"#,
+            ),
+            (
+                "scripts/insp_guardia.py",
+                r#"
+from motor import Script, Vec2
+
+class Guardia(Script):
+    velocidad = 10.0
+    destino = Vec2(1, 2)
+
+    def on_start(self):
+        self.vueltas = 0
+        print("hola", "mundo")
+
+    def on_update(self, dt):
+        self.position += Vec2(self.velocidad * dt, 0)
+        if self.position.x > 15 and self.vueltas == 0:
+            self.vueltas = 1
+            print("vuelta")
+"#,
+            ),
+        ],
+    );
+    crate::capture_prints().unwrap();
+    let mut sim = p.sim();
+    sim.frames(60, DT);
+    assert_no_error(&sim);
+    assert_eq!(crate::take_prints(), ["hola mundo", "vuelta"]);
+    assert!(crate::take_prints().is_empty());
+    let all = crate::entities(&sim.ctx);
+    // La entidad sin nombre, etiquetas ni script no aparece.
+    assert_eq!(all.len(), 1, "{all:?}");
+    let g = &all[0];
+    assert_eq!(g.name.as_deref(), Some("guardia"));
+    assert_eq!(g.tags, ["enemigo"]);
+    assert_eq!(g.script.as_deref(), Some("insp_guardia.Guardia"));
+    assert!((g.position[0] - 30.0).abs() < 1.0, "{:?}", g.position);
+    assert_eq!(g.fields["velocidad"], 30);
+    assert_eq!(g.fields["vueltas"], 1);
+    assert_eq!(g.fields["destino"], serde_json::json!([1.0, 2.0]));
+    assert!(crate::key_codes("space").is_some() && crate::key_codes("nada").is_none());
+}

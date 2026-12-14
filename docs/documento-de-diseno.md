@@ -165,10 +165,12 @@ Una sola ventana, organizada por pestañas de trabajo (como las «consolas de fa
 
 La idea no es meter un chat dentro del editor, sino hacer que **el motor sea operable por cualquier agente**:
 
-1. **Servidor MCP (`motor_mcp`)** que expone herramientas como:
-   - `list_entities`, `get_component`, `set_component`, `spawn_prefab`
-   - `create_script`, `run_game(seconds)`, `get_logs`, `screenshot`
-   - `run_tests`, `profile_frame`
+1. **Servidor MCP (`motor_mcp`, ✅ Etapa 6)** que expone herramientas (con nombres en español, como el resto del proyecto):
+   - Conocer: `info_proyecto`, `referencia_api`, `leer_archivo`, `ver_escena`, `revisar_proyecto`
+   - Cambiar: `escribir_archivo`, `crear_script`, `crear_escena`, `pintar_mapa`, `editar_leyenda`, `colocar_entidad`, `editar_entidad`, `quitar_entidad`
+   - Comprobar: `ejecutar_juego` (sin ventana: errores, `print()`, posiciones y estado final), `captura`
+   - Historial: `historial_cambios`, `deshacer_cambio`
+   - Pendientes: `run_tests` y `profile_frame`
    
    Así Claude Code, Gemini CLI/Antigravity u otro cliente MCP pueden crear niveles, depurar y probar el juego directamente.
 2. **Documentación para máquinas:** `llms.txt`, stubs `.pyi`, ejemplos cortos y un `AGENTS.md`/`CLAUDE.md` en cada plantilla de proyecto.
@@ -268,12 +270,21 @@ Se hace **antes** que la IA y el piloto en clase por dos razones:
   - **Calidad:** pruebas de la interfaz con `egui_kittest` (sin ventana ni GPU, así que corren en el CI): crear un proyecto desde la bienvenida, ver un error al escribir y al ejecutar, autocompletar y guardar, y editar entidades con deshacer. Las capturas de la documentación se generan con `MOTOR_SCREENSHOT` y `MOTOR_IDE_CONFIG`.
   - **Pendiente:** varias capas de tiles, importar de Tiled/LDtk, un inspector con los campos propios de cada script (hoy se editan como JSON en el inspector de componentes), el juego dentro de la ventana del IDE y las capturas automáticas en el CI. La segunda parte del hito (alguien que no conoce el motor) se comprobará en el piloto de la Etapa 7.
 
-### Etapa 6 — IA y herramientas (1 mes)
+### Etapa 6 — IA y herramientas (1 mes) ✅ completada
 - Servidor MCP con las mismas operaciones que el IDE (crear script, pintar mapa, colocar entidad, ejecutar, `get_logs`, `screenshot`).
 - `llms.txt`, plantillas con `AGENTS.md`/`CLAUDE.md`.
 - El IDE muestra en vivo lo que cambia el agente y permite deshacerlo.
 - Panel de asistente en el IDE *(opcional)*, con el modo docente «explicar y dar pistas».
 - **Hito:** pedirle a un agente "crea un enemigo que patrulle entre dos puntos" y que lo haga, lo ejecute y lo verifique.
+- **Resultado:**
+  - **`motor mcp [carpeta]`** (crate `motor_mcp`): servidor MCP por *stdio* escrito a mano (JSON-RPC 2.0 con `initialize`, `ping`, `tools/list` y `tools/call`; versiones del protocolo de 2024-11-05 a 2025-11-25), sin depender de un runtime asíncrono. Al conectarse, el agente recibe instrucciones con el flujo recomendado: conocer, cambiar y **comprobar siempre ejecutando**.
+  - **Las mismas operaciones que el IDE**: las herramientas de escena usan el modelo del editor de mapas (`motor_ide::tilemap`), y cada archivo que se escribe pasa por la misma revisión que el IDE hace antes de ejecutar (`motor_ide::check`), así que el agente ve los errores en el momento.
+  - **Ejecutar sin ventana**: `ejecutar_juego` lanza `motor __ejecutar`, otro proceso que simula el juego cuadro a cuadro con `Headless` (si un script se cuelga, se cierra por tiempo y el servidor sigue vivo). Puede pulsar teclas en intervalos y seguir entidades por nombre o etiqueta. Devuelve los errores (archivo, línea y pista), los `print()` y mensajes del motor con el segundo en que pasaron, y el estado final de las entidades con los campos de sus scripts (`motor_python::entities`). Para esto, el runtime sin ventana ahora comprueba las imágenes y lee su tamaño en lugar de fallar, y `print()` se captura para no ensuciar el canal de MCP. `captura` abre el juego con `MOTOR_SCREENSHOT` y devuelve el PNG.
+  - **Historial y deshacer**: antes de escribir, el servidor guarda una copia en `.motor/cambios/` (`motor_ide::journal`). El IDE lee ese registro: anuncia cada cambio en la consola, recarga el archivo y, en la ventana «Cambios del agente», permite abrirlo o deshacerlo (también con la herramienta `deshacer_cambio`).
+  - **Modo docente**: `"asistente": "pistas"` en `proyecto.json` deja solo las herramientas de lectura y comprobación, y las instrucciones piden explicar, preguntar y dar pistas en vez de escribir la solución.
+  - **Documentación para máquinas**: `llms.txt` en el repositorio; los proyectos nuevos traen `AGENTS.md`, `CLAUDE.md` (que lo importa), `.mcp.json` (Claude Code encuentra el servidor solo) y `.gitignore`. La guía de formatos JSON para el agente está en `crates/motor_mcp/src/guia_json.md`.
+  - **Hito** comprobado con una prueba automática (`crates/motor_cli/tests/mcp.rs`) que habla con `motor mcp` como un agente: crea el script del guardia, lo coloca, lo ejecuta y verifica que va y vuelve; después provoca un error, lo ve con su línea y deshace el cambio.
+  - **Pendiente:** el panel de asistente dentro del IDE (opcional), `run_tests` y `profile_frame`, simular el ratón en `ejecutar_juego` y un límite de tiempo por script dentro del juego (llegará con el modo «aula» de la Etapa 7). Probar el hito con agentes reales (Claude Code, Gemini CLI) en un proyecto de clase.
 
 ### Etapa 7 — Exportación y piloto en clase (1 mes)
 - `motor export` y botón **Exportar** en el IDE → ejecutable Windows/Linux con assets empaquetados (Python embebido).

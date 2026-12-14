@@ -5,6 +5,7 @@
 //! motor ide [carpeta]       abre el IDE (código, sprites y mapas)
 //! motor run [carpeta]       ejecuta un proyecto (con recarga en caliente)
 //! motor stubs [carpeta]     actualiza typings/motor.pyi (autocompletado)
+//! motor mcp [carpeta]       servidor MCP para agentes de IA
 //! ```
 
 use std::path::{Path, PathBuf};
@@ -25,6 +26,8 @@ Uso:
       --escena <ruta>             empieza en otra escena (\"escenas/nivel2.json\")
       --sin-recarga               no recargar al guardar archivos
   motor stubs [carpeta]           actualiza typings/motor.pyi (autocompletado de VS Code)
+  motor mcp [carpeta]             servidor MCP: un agente de IA (Claude Code, Gemini CLI...)
+                                  lee, cambia, ejecuta y comprueba el juego
   motor --version                 muestra la versión
 
 Mientras el juego corre, guarda un script, una imagen o una escena y el cambio
@@ -74,6 +77,11 @@ const TEMPLATE: &[(&str, &[u8])] = &[
         include_bytes!("../plantilla/vscode_settings.json"),
     ),
     ("LEEME.md", include_bytes!("../plantilla/LEEME.md")),
+    // Para asistentes de IA: indicaciones y el servidor MCP del motor.
+    ("AGENTS.md", include_bytes!("../plantilla/AGENTS.md")),
+    ("CLAUDE.md", include_bytes!("../plantilla/CLAUDE.md")),
+    (".mcp.json", include_bytes!("../plantilla/mcp.json")),
+    (".gitignore", include_bytes!("../plantilla/gitignore")),
     ("typings/motor.pyi", STUB.as_bytes()),
 ];
 
@@ -92,6 +100,9 @@ fn main() -> ExitCode {
         Some("ide" | "editor" | "editar") => cmd_ide(&args[1..]),
         Some("run" | "ejecutar") => cmd_run(&args[1..]),
         Some("stubs") => cmd_stubs(&args[1..]),
+        Some("mcp") => cmd_mcp(&args[1..]),
+        // Interno: lo usa `motor mcp` para ejecutar el juego sin ventana.
+        Some("__ejecutar") => motor_mcp::child_main(),
         Some(other) => Err(format!(
             "orden desconocida: '{other}'. Escribe `motor --help` para ver las órdenes"
         )),
@@ -226,6 +237,30 @@ fn cmd_run(args: &[String]) -> Result<(), String> {
     }
     refresh_stub(&project.root);
     run_project(project, hot_reload).map_err(|e| e.to_string())
+}
+
+fn cmd_mcp(args: &[String]) -> Result<(), String> {
+    if args.len() > 1 {
+        return Err("uso: motor mcp [carpeta]".to_owned());
+    }
+    let root = args
+        .first()
+        .map_or_else(|| PathBuf::from("."), PathBuf::from);
+    if !root.join(PROJECT_FILE).is_file() {
+        return Err(format!(
+            "{} no es un proyecto (falta {PROJECT_FILE}). Crea uno con `motor new`",
+            root.display()
+        ));
+    }
+    // Nada de println!: la salida estándar es el canal de MCP.
+    let stub = root.join("typings").join("motor.pyi");
+    if std::fs::read_to_string(&stub).is_ok_and(|old| old != STUB) {
+        let _ = std::fs::write(&stub, STUB);
+    }
+    motor_mcp::serve(motor_mcp::Options {
+        root,
+        motor_exe: std::env::current_exe().map_err(|e| e.to_string())?,
+    })
 }
 
 fn cmd_stubs(args: &[String]) -> Result<(), String> {

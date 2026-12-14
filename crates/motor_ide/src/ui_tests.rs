@@ -192,3 +192,41 @@ fn entidades_en_el_mapa() {
     h.get_by_label("prefab limo");
     let _ = std::fs::remove_dir_all(dir);
 }
+
+#[test]
+fn ver_y_deshacer_cambios_del_agente() {
+    let dir = temp("agente");
+    let root = dir.join("juego");
+    write(&root, "proyecto.json", r#"{ "titulo": "Prueba" }"#);
+    write(&root, "scripts/a.py", "x = 1\n");
+    let mut h = harness(options(&dir, Some(root.clone()), Some("scripts/a.py")));
+    assert!(h.query_by_label_contains("Cambios del agente").is_none());
+
+    // Un agente (motor mcp) cambia el script.
+    crate::journal::record(&root, "scripts/a.py", "subir x a 2").unwrap();
+    std::fs::write(full(&root, "scripts/a.py"), "x = 2\n").unwrap();
+    std::thread::sleep(Duration::from_millis(1100));
+    h.run_steps(3);
+    h.get_by_label_contains("Agente: subir x a 2 (scripts/a.py)");
+    h.get_by_label("El agente cambió scripts/a.py: subir x a 2");
+    // El editor ya muestra el texto nuevo.
+    assert_eq!(
+        h.get_by_role(Role::MultilineTextInput).value().as_deref(),
+        Some("x = 2\n")
+    );
+
+    h.get_by_label("Agente: 1 cambio(s)").click();
+    h.run_steps(2);
+    h.get_by_label("Deshacer").click();
+    h.run_steps(3);
+    assert_eq!(
+        std::fs::read_to_string(full(&root, "scripts/a.py")).unwrap(),
+        "x = 1\n"
+    );
+    h.get_by_label("deshecho");
+    assert_eq!(
+        h.get_by_role(Role::MultilineTextInput).value().as_deref(),
+        Some("x = 1\n")
+    );
+    let _ = std::fs::remove_dir_all(dir);
+}

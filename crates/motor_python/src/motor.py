@@ -285,6 +285,65 @@ def _swap_class(obj):
     return False
 
 
+class _PrintCapture:
+    """Sustituye a ``sys.stdout`` cuando la salida estándar no es para el
+    juego (por ejemplo, en el servidor MCP): guarda cada línea de ``print()``."""
+
+    def __init__(self):
+        self.lines = []
+        self._partial = ""
+
+    def write(self, text):
+        self._partial += text
+        *done, self._partial = self._partial.split("\n")
+        self.lines.extend(done)
+        return len(text)
+
+    def flush(self):
+        pass
+
+    def isatty(self):
+        return False
+
+
+def _capture_prints():
+    if not isinstance(sys.stdout, _PrintCapture):
+        sys.stdout = _PrintCapture()
+
+
+def _take_prints():
+    out = sys.stdout
+    if not isinstance(out, _PrintCapture):
+        return []
+    lines, out.lines = out.lines, []
+    if out._partial:
+        lines.append(out._partial)
+        out._partial = ""
+    return lines
+
+
+def _script_info(obj):
+    """Clase y campos públicos de un script (los que se pueden pasar a JSON)."""
+    cls = type(obj)
+    fields = {}
+    for klass in reversed(cls.__mro__):
+        if klass in (object, Script):
+            continue
+        for key, value in vars(klass).items():
+            if not key.startswith("_") and not callable(value) and not isinstance(
+                value, (property, staticmethod, classmethod)
+            ):
+                fields[key] = value
+    fields.update((k, v) for k, v in vars(obj).items() if not k.startswith("_"))
+    safe = {}
+    for key, value in fields.items():
+        try:
+            safe[key] = json.loads(_to_json(value))
+        except (TypeError, ValueError):
+            safe[key] = repr(value)
+    return f"{cls.__module__}.{cls.__qualname__}", json.dumps(safe)
+
+
 def _to_json(obj):
     def default(o):
         if isinstance(o, Vec2):

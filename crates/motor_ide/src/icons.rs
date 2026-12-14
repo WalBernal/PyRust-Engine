@@ -84,6 +84,8 @@ pub enum Icon {
     Warning,
     /// Correcto.
     Check,
+    /// Asistente de IA (destellos).
+    Sparkle,
 }
 
 /// Dibuja `icon` dentro de `rect`.
@@ -445,6 +447,28 @@ pub fn paint(painter: &egui::Painter, rect: Rect, icon: Icon, color: Color32) {
                 vec![p(2.0, 8.5), p(6.0, 12.5), p(14.0, 3.5)],
                 Stroke::new(w * 1.4, color),
             ));
+        }
+        Icon::Sparkle => {
+            // Una estrella de cuatro puntas grande y otra pequeña: cada una son
+            // dos rombos (los polígonos han de ser convexos).
+            let star = |cx: f32, cy: f32, big: f32, thin: f32| {
+                [
+                    poly(vec![
+                        p(cx, cy - big),
+                        p(cx + thin, cy),
+                        p(cx, cy + big),
+                        p(cx - thin, cy),
+                    ]),
+                    poly(vec![
+                        p(cx - big, cy),
+                        p(cx, cy - thin),
+                        p(cx + big, cy),
+                        p(cx, cy + thin),
+                    ]),
+                ]
+            };
+            shapes.extend(star(6.5, 9.0, 6.0, 1.6));
+            shapes.extend(star(12.5, 3.5, 3.0, 0.9));
         }
     }
     painter.extend(shapes);

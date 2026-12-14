@@ -1,4 +1,4 @@
-﻿//! Scripting en Python para Motor.
+//! Scripting en Python para Motor.
 //!
 //! Un juego en Python es una carpeta con `proyecto.json`, escenas y prefabs en
 //! JSON, y scripts: clases que heredan de `motor.Script` y se asignan a las
@@ -25,6 +25,7 @@ mod check;
 mod color;
 mod entity;
 mod host;
+mod inspect;
 mod keys;
 mod module;
 mod project;
@@ -33,7 +34,8 @@ mod vec2;
 
 pub use check::{SyntaxIssue, check_syntax};
 pub use host::{MOTOR_PY, PythonGame, init_python};
-pub use project::{CameraDef, PROJECT_FILE, Project, ProjectError, run_project};
+pub use inspect::{EntityInfo, capture_prints, entities, key_codes, take_prints};
+pub use project::{AssistantMode, CameraDef, PROJECT_FILE, Project, ProjectError, run_project};
 
 /// Stub de tipos (`motor.pyi`) para el autocompletado en VS Code y para que
 /// los asistentes de IA conozcan la API exacta.

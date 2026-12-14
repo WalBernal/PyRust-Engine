@@ -11,11 +11,13 @@ use eframe::egui::{
 };
 use serde_json::Value;
 
+use crate::agent::{AgentAction, AgentWatch};
 use crate::api::Api;
 use crate::check::{self, Severity, SyntaxChecker};
 use crate::code::CodeTab;
 use crate::config::{self, Config};
 use crate::icons::{self, ButtonStyle, Icon};
+use crate::journal;
 use crate::maps::MapTab;
 use crate::project::{self, ProjectFiles, full, valid_name};
 use crate::runner::{ConsoleLine, GameRunner, LineKind};
@@ -69,6 +71,8 @@ struct Workspace {
     seen_lines: usize,
     last_tick: Instant,
     dialog: Option<Dialog>,
+    /// Cambios de un agente de IA (`motor mcp`).
+    agent: AgentWatch,
 }
 
 /// Formulario de proyecto nuevo de la bienvenida.
@@ -588,7 +592,9 @@ impl Workspace {
             seen_lines: 0,
             last_tick: Instant::now(),
             dialog: None,
+            agent: AgentWatch::default(),
         };
+        ws.agent.poll(&ws.root);
         match open {
             Some(rel) => ws.open_file(&rel),
             None => {
@@ -735,6 +741,24 @@ impl Workspace {
         }
         self.last_tick = Instant::now();
         self.refresh();
+        let dirty = self.dirty_files();
+        for change in self.agent.poll(&self.root) {
+            self.runner.system(format!(
+                "Agente: {} ({}). Para deshacerlo: «Cambios del agente», abajo a la derecha",
+                change.summary, change.file
+            ));
+            if dirty.contains(&change.file) {
+                self.status.error(format!(
+                    "El agente cambió {}, pero tú tienes cambios sin guardar ahí: si guardas, sustituyes los suyos",
+                    change.file
+                ));
+            } else {
+                self.status.ok(format!(
+                    "El agente cambió {}: {}",
+                    change.file, change.summary
+                ));
+            }
+        }
         self.code.reload_changed(&self.root);
         self.sprites.reload_changed(&self.root);
         self.maps.reload_changed(&self.root);
@@ -1263,16 +1287,41 @@ impl Workspace {
                         }
                     }
                     let dirty = self.dirty_files().len();
-                    if dirty > 0 {
-                        ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+                    ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+                        self.agent.status_button(ui);
+                        if dirty > 0 {
                             ui.label(
                                 RichText::new(format!("{dirty} archivo(s) sin guardar · Ctrl+S"))
                                     .color(theme::warning()),
                             );
-                        });
-                    }
+                        }
+                    });
                 });
             });
+    }
+
+    /// Ventana de cambios del agente y lo que se pida en ella.
+    fn agent_window(&mut self, ctx: &egui::Context) {
+        let dirty = self.dirty_files();
+        match self.agent.window(ctx, &dirty) {
+            Some(AgentAction::Open(rel)) => self.open_file(&rel),
+            Some(AgentAction::Undo(id)) => {
+                match journal::undo(&self.root, id) {
+                    Ok(msg) => {
+                        self.runner
+                            .system(format!("Deshecho el cambio {id} del agente: {msg}"));
+                        self.status.ok(format!("Deshecho: {msg}"));
+                    }
+                    Err(e) => self.status.error(e),
+                }
+                self.refresh();
+                self.agent.poll(&self.root);
+                self.code.reload_changed(&self.root);
+                self.sprites.reload_changed(&self.root);
+                self.maps.reload_changed(&self.root);
+            }
+            None => {}
+        }
     }
 
     /// Archivos soltados sobre la ventana: se copian a la carpeta que toca.
@@ -1564,6 +1613,7 @@ impl eframe::App for IdeApp {
                     }
                 });
                 ws.dialogs(&ctx);
+                ws.agent_window(&ctx);
                 ws.dropped_files(&ctx);
             }
             self.tour(&ctx);

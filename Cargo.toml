@@ -21,6 +21,7 @@ motor_scene = { path = "crates/motor_scene" }
 motor_audio = { path = "crates/motor_audio" }
 motor_python = { path = "crates/motor_python" }
 motor_ide = { path = "crates/motor_ide" }
+motor_mcp = { path = "crates/motor_mcp" }
 
 # Dependencias externas (versiones fijadas en un único lugar)
 wgpu = "31.0.1"
