@@ -3,9 +3,9 @@
 //! El juego abre su propia ventana. Mientras corre, guardar en el IDE aplica
 //! los cambios al momento gracias a la recarga en caliente del motor.
 
-use std::io::{BufRead, BufReader, Read};
+use std::io::{BufRead, BufReader, Read, Write};
 use std::path::{Path, PathBuf};
-use std::process::{Child, Command, Stdio};
+use std::process::{Child, ChildStdin, Command, Stdio};
 use std::sync::{Arc, Mutex};
 
 /// Tipo de línea de la consola (decide su color).
@@ -32,6 +32,8 @@ pub struct ConsoleLine {
     pub kind: LineKind,
     /// Archivo y línea a los que apunta (`scripts/heroe.py, línea 12`).
     pub location: Option<(String, usize)>,
+    /// Viene de la revisión del IDE (no del juego).
+    pub from_check: bool,
 }
 
 #[derive(Default)]
@@ -45,6 +47,9 @@ struct Shared {
 pub struct GameRunner {
     exe: PathBuf,
     child: Option<Child>,
+    /// Para mandarle órdenes al juego (`pausa`, `seguir`, `paso`).
+    control: Option<ChildStdin>,
+    paused: bool,
     shared: Arc<Mutex<Shared>>,
     repaint: Arc<dyn Fn() + Send + Sync>,
 }
@@ -55,6 +60,8 @@ impl GameRunner {
         Self {
             exe,
             child: None,
+            control: None,
+            paused: false,
             shared: Arc::default(),
             repaint: Arc::new(|| {}),
         }
@@ -81,7 +88,8 @@ impl GameRunner {
         }
         cmd.stdout(Stdio::piped())
             .stderr(Stdio::piped())
-            .stdin(Stdio::null())
+            .stdin(Stdio::piped())
+            .env("MOTOR_CONTROL", "1")
             // Las capturas automáticas son del IDE, no del juego.
             .env_remove("MOTOR_SCREENSHOT")
             .env_remove("MOTOR_SCREENSHOT_FRAME");
@@ -102,12 +110,45 @@ impl GameRunner {
         if let Some(err) = child.stderr.take() {
             spawn_reader(err, self.shared.clone(), self.repaint.clone());
         }
+        self.control = child.stdin.take();
+        self.paused = false;
         self.child = Some(child);
         Ok(())
     }
 
+    /// ¿Está el juego en pausa (desde el IDE)?
+    pub fn is_paused(&self) -> bool {
+        self.child.is_some() && self.paused
+    }
+
+    /// Pausa o reanuda el juego.
+    pub fn toggle_pause(&mut self) {
+        let paused = !self.paused;
+        if self.send(if paused { "pausa" } else { "seguir" }) {
+            self.paused = paused;
+        }
+    }
+
+    /// Avanza un paso (y deja el juego en pausa).
+    pub fn step(&mut self) {
+        if self.send("paso") {
+            self.paused = true;
+        }
+    }
+
+    fn send(&mut self, command: &str) -> bool {
+        let Some(stdin) = &mut self.control else {
+            return false;
+        };
+        writeln!(stdin, "{command}")
+            .and_then(|()| stdin.flush())
+            .is_ok()
+    }
+
     /// Cierra el juego.
     pub fn stop(&mut self) {
+        self.control = None;
+        self.paused = false;
         if let Some(mut child) = self.child.take() {
             let _ = child.kill();
             let _ = child.wait();
@@ -121,6 +162,8 @@ impl GameRunner {
             && let Ok(Some(status)) = child.try_wait()
         {
             self.child = None;
+            self.control = None;
+            self.paused = false;
             let msg = if status.success() {
                 "■ El juego se cerró".to_owned()
             } else {
@@ -138,7 +181,15 @@ impl GameRunner {
             text,
             kind: LineKind::System,
             location: None,
+            from_check: false,
         });
+    }
+
+    /// Añade una línea cualquiera a la consola.
+    pub fn push(&self, line: ConsoleLine) {
+        let mut s = self.shared.lock().unwrap_or_else(|e| e.into_inner());
+        s.in_error = false;
+        s.lines.push(line);
     }
 
     /// Copia de las líneas de la consola.
@@ -224,6 +275,7 @@ pub fn parse_line(raw: &str, after_error: bool) -> ConsoleLine {
         text,
         kind,
         location,
+        from_check: false,
     }
 }
 

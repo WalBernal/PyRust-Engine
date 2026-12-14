@@ -9,12 +9,18 @@ publish.workspace = true
 
 [dependencies]
 # Backend OpenGL (glow): así el IDE no arrastra una segunda versión de wgpu.
-eframe = { workspace = true }
+eframe = { workspace = true, features = ["persistence"] }
 # Solo para activar los iconos/emoji en las fuentes que trae egui.
 egui = { version = "0.38.0", default-features = false, features = ["monochrome_emoji_fonts"] }
 image.workspace = true
+# Diálogos del sistema para elegir carpetas (abrir y crear proyectos).
+rfd = "0.18"
 serde_json = { workspace = true, features = ["preserve_order"] }
 log.workspace = true
+
+[dev-dependencies]
+# Pruebas de la interfaz: pulsar botones y escribir como lo haría una persona.
+egui_kittest = { version = "0.38.0", features = ["eframe"] }
 
 [lints]
 workspace = true

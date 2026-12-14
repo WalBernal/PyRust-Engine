@@ -513,3 +513,35 @@ fn el_stub_coincide_con_el_modulo() {
         }
     });
 }
+
+#[test]
+fn revisar_sintaxis_sin_ejecutar() {
+    let _lock = PYTHON.lock().unwrap_or_else(|e| e.into_inner());
+    let check = |code: &str| crate::check_syntax(code, "scripts/prueba.py").unwrap();
+    assert_eq!(check("x = 1\nprint(x)\n"), None);
+    // No se ejecuta: un error en tiempo de ejecución no cuenta.
+    assert_eq!(check("1 / 0\nnombre_que_no_existe()\n"), None);
+
+    let e = check("class A:\n    def f(self)\n        pass\n").unwrap();
+    assert_eq!(e.line, 2);
+    assert_eq!(e.message, "falta ':' al final de la línea");
+
+    let e = check("x = (1,\ny = 2\n").unwrap();
+    assert!(e.message.contains("nunca se cierra"), "{e:?}");
+
+    let e = check("if True:\nprint(1)\n").unwrap();
+    assert_eq!(e.line, 2);
+    assert!(e.message.starts_with("falta sangría"), "{e:?}");
+
+    let e = check("x = 1\n    y = 2\n").unwrap();
+    assert_eq!(
+        (e.line, e.message.as_str()),
+        (
+            2,
+            "sangría inesperada: esta línea tiene espacios de más al principio"
+        )
+    );
+
+    let e = check("s = \"hola\n").unwrap();
+    assert_eq!(e.message, "faltan las comillas que cierran el texto");
+}

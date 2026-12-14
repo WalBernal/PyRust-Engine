@@ -717,6 +717,7 @@ impl Game for PythonGame {
         if self.error.is_some() {
             return;
         }
+        // (En la pausa del IDE el bucle solo llama aquí al dar un paso.)
         let dt = ctx.time.fixed_delta_secs();
         self.run(ctx, |py| Ok(fixed_phase(py, dt)?));
     }
@@ -727,8 +728,14 @@ impl Game for PythonGame {
             log::info!("F5: reiniciando la escena");
             self.reload_scene(ctx);
         }
-        if self.error.is_none() {
-            let dt = ctx.time.delta_secs();
+        // En la pausa del IDE los scripts también se detienen (salvo al dar un paso).
+        let frozen = ctx.debug_paused && !ctx.debug_step;
+        if self.error.is_none() && !frozen {
+            let dt = if ctx.debug_step {
+                ctx.time.fixed_delta_secs()
+            } else {
+                ctx.time.delta_secs()
+            };
             self.run(ctx, |py| Ok(update_phase(py, dt)?));
         }
         if let Some(path) = shared(|s| s.pending_scene.take()) {

@@ -340,6 +340,64 @@ impl SceneDoc {
             .map_or(0, Vec::len)
     }
 
+    /// Tamaño de un tile en el mundo (`tilemap.tamano`, o el ancho en píxeles).
+    pub fn world_tile(&self) -> f32 {
+        self.value
+            .pointer("/tilemap/tamano")
+            .and_then(Value::as_f64)
+            .map_or(self.tile[0] as f32, |t| t as f32)
+            .max(0.001)
+    }
+
+    /// Las entidades sueltas (fuera del tilemap).
+    pub fn entities(&self) -> &[Value] {
+        self.value
+            .get("entidades")
+            .and_then(Value::as_array)
+            .map_or(&[], Vec::as_slice)
+    }
+
+    fn entities_mut(&mut self) -> Option<&mut Vec<Value>> {
+        let map = self.value.as_object_mut()?;
+        let list = map
+            .entry("entidades")
+            .or_insert_with(|| Value::Array(Vec::new()));
+        list.as_array_mut()
+    }
+
+    /// Una entidad, para cambiarla.
+    pub fn entity_mut(&mut self, i: usize) -> Option<&mut Map<String, Value>> {
+        self.entities_mut()?.get_mut(i)?.as_object_mut()
+    }
+
+    /// Añade una entidad al final y devuelve su índice.
+    pub fn add_entity(&mut self, entity: Value) -> usize {
+        match self.entities_mut() {
+            Some(list) => {
+                list.push(entity);
+                list.len() - 1
+            }
+            None => 0,
+        }
+    }
+
+    /// Quita una entidad.
+    pub fn remove_entity(&mut self, i: usize) {
+        if let Some(list) = self.entities_mut()
+            && i < list.len()
+        {
+            list.remove(i);
+        }
+    }
+
+    /// Mueve una entidad a `pos` (coordenadas del mundo, redondeadas a 0,5).
+    pub fn set_entity_pos(&mut self, i: usize, pos: [f32; 2]) {
+        let round = |v: f32| (v * 2.0).round() / 2.0;
+        if let Some(e) = self.entity_mut(i) {
+            e.insert("posicion".into(), json!([round(pos[0]), round(pos[1])]));
+        }
+    }
+
     /// El JSON completo con la leyenda y las filas actuales.
     pub fn to_value(&self) -> Value {
         let mut value = self.value.clone();
@@ -408,6 +466,26 @@ mod tests {
             d.value = d.to_value();
             d
         });
+    }
+
+    #[test]
+    fn entidades_sueltas() {
+        let mut doc = sample();
+        assert_eq!(doc.world_tile(), 16.0);
+        let i = doc.add_entity(json!({ "prefab": "limo" }));
+        assert_eq!(i, 1);
+        doc.set_entity_pos(i, [10.26, 3.74]);
+        assert_eq!(doc.entities()[1]["posicion"], json!([10.5, 3.5]));
+        doc.entity_mut(0)
+            .unwrap()
+            .insert("nombre".into(), "otro".into());
+        doc.remove_entity(1);
+        assert_eq!(doc.entities(), [json!({ "nombre": "otro" })]);
+        // Una escena sin "entidades" la crea al añadir.
+        doc.set_field("entidades", None);
+        assert!(doc.entities().is_empty());
+        doc.add_entity(json!({}));
+        assert_eq!(doc.entity_count(), 1);
     }
 
     #[test]

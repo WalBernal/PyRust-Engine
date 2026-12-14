@@ -9,6 +9,7 @@ use eframe::egui::{
 };
 
 use crate::history::History;
+use crate::icons::{self, ButtonStyle, Icon};
 use crate::pixels::{PixelImage, Rgba, TRANSPARENT};
 use crate::project::{self, ProjectFiles, full, valid_name};
 use crate::status::Status;
@@ -46,13 +47,25 @@ impl Tool {
 
     fn label(self) -> &'static str {
         match self {
-            Tool::Pencil => "✏ Lápiz (B)",
-            Tool::Eraser => "□ Goma (E)",
-            Tool::Fill => "▧ Relleno (G)",
-            Tool::Picker => "◎ Cuentagotas (I)",
-            Tool::Line => "╱ Línea (L)",
-            Tool::Rect => "□ Rectángulo (R)",
-            Tool::FilledRect => "■ Caja (Mayús+R)",
+            Tool::Pencil => "Lápiz (B)",
+            Tool::Eraser => "Goma (E)",
+            Tool::Fill => "Relleno (G)",
+            Tool::Picker => "Cuentagotas (I)",
+            Tool::Line => "Línea (L)",
+            Tool::Rect => "Rectángulo (R)",
+            Tool::FilledRect => "Caja rellena (Mayús+R)",
+        }
+    }
+
+    fn icon(self) -> Icon {
+        match self {
+            Tool::Pencil => Icon::Pencil,
+            Tool::Eraser => Icon::Eraser,
+            Tool::Fill => Icon::Bucket,
+            Tool::Picker => Icon::Picker,
+            Tool::Line => Icon::Line,
+            Tool::Rect => Icon::Rect,
+            Tool::FilledRect => Icon::RectFilled,
         }
     }
 }
@@ -224,6 +237,54 @@ impl SpriteTab {
         }
     }
 
+    /// Abre el diálogo "Nueva imagen".
+    pub fn ask_new_image(&mut self) {
+        self.new_image = Some(NewImage {
+            name: String::new(),
+            width: 16,
+            height: 16,
+        });
+    }
+
+    /// Imagen actual.
+    pub fn current(&self) -> Option<&str> {
+        self.current.as_deref()
+    }
+
+    /// Cierra una imagen (si no tiene cambios o `force`). Devuelve si se cerró.
+    pub fn close(&mut self, rel: &str, force: bool) -> bool {
+        let Some(i) = self.docs.iter().position(|d| d.rel == rel) else {
+            return true;
+        };
+        if self.docs[i].dirty() && !force {
+            return false;
+        }
+        self.docs.remove(i);
+        if self.current.as_deref() == Some(rel) {
+            self.current = self.docs.last().map(|d| d.rel.clone());
+        }
+        true
+    }
+
+    /// Archivos abiertos (para las pestañas) y si tienen cambios.
+    pub fn open_files(&self) -> Vec<(String, bool)> {
+        self.docs
+            .iter()
+            .map(|d| (d.rel.clone(), d.dirty()))
+            .collect()
+    }
+    /// Cambia la ruta de una imagen abierta (tras renombrarla).
+    pub fn renamed(&mut self, from: &str, to: &str) {
+        for doc in &mut self.docs {
+            if doc.rel == from {
+                doc.rel = to.to_owned();
+            }
+        }
+        if self.current.as_deref() == Some(from) {
+            self.current = Some(to.to_owned());
+        }
+    }
+
     fn create_image(&mut self, root: &Path, new: &NewImage) -> Result<String, String> {
         let name = new.name.trim();
         if !valid_name(name) {
@@ -255,41 +316,7 @@ impl SpriteTab {
             self.checker = Some(ctx.load_texture("ajedrez", img, TextureOptions::NEAREST_REPEAT));
         }
 
-        egui::Panel::left("sprite_files")
-            .resizable(true)
-            .default_size(210.0)
-            .show(ui, |ui| {
-                ui.add_space(6.0);
-                ui.heading("Imágenes");
-                ui.add_space(4.0);
-                ScrollArea::vertical().show(ui, |ui| {
-                    for rel in &files.images {
-                        let dirty = self.docs.iter().any(|d| &d.rel == rel && d.dirty());
-                        let name = rel.trim_start_matches("imagenes/");
-                        let label = if dirty {
-                            format!("● {name}")
-                        } else {
-                            name.to_owned()
-                        };
-                        if ui
-                            .selectable_label(self.current.as_deref() == Some(rel), label)
-                            .clicked()
-                            && let Err(e) = self.open(root, rel)
-                        {
-                            status.error(e);
-                        }
-                    }
-                    ui.add_space(8.0);
-                    if ui.button("+ Nueva imagen").clicked() {
-                        self.new_image = Some(NewImage {
-                            name: String::new(),
-                            width: 16,
-                            height: 16,
-                        });
-                    }
-                });
-            });
-
+        let _ = files;
         let current = self.current.clone();
         let idx = current
             .as_ref()
@@ -307,7 +334,7 @@ impl SpriteTab {
                 ui.centered_and_justified(|ui| {
                     ui.label(
                         RichText::new("Elige una imagen a la izquierda o crea una nueva.")
-                            .color(theme::DIM),
+                            .color(theme::dim()),
                     );
                 });
                 return;
@@ -318,10 +345,10 @@ impl SpriteTab {
                 ui.label(RichText::new(&doc.rel).strong());
                 ui.label(
                     RichText::new(format!("{}×{} px", doc.image.width, doc.image.height))
-                        .color(theme::DIM),
+                        .color(theme::dim()),
                 );
                 if doc.dirty() {
-                    ui.label(RichText::new("● sin guardar").color(theme::WARNING));
+                    ui.label(RichText::new("● sin guardar").color(theme::warning()));
                 }
             });
             let checker = self.checker.clone();
@@ -385,13 +412,19 @@ impl SpriteTab {
     ) {
         ui.add_space(6.0);
         ui.heading("Herramientas");
-        for tool in Tool::ALL {
-            ui.selectable_value(&mut self.tool, tool, tool.label());
-        }
+        ui.horizontal_wrapped(|ui| {
+            ui.spacing_mut().item_spacing = vec2(4.0, 4.0);
+            for tool in Tool::ALL {
+                if icons::tool_button(ui, tool.icon(), self.tool == tool, tool.label()).clicked() {
+                    self.tool = tool;
+                }
+            }
+        });
+        ui.label(RichText::new(self.tool.label()).color(theme::accent()));
         ui.label(
             RichText::new("Clic derecho: tomar color")
                 .small()
-                .color(theme::DIM),
+                .color(theme::dim()),
         );
 
         ui.separator();
@@ -420,7 +453,7 @@ impl SpriteTab {
                 ui.label(
                     RichText::new("Colores de esta imagen")
                         .small()
-                        .color(theme::DIM),
+                        .color(theme::dim()),
                 );
                 if let Some(c) = palette_grid(ui, &used, self.color, "usados") {
                     self.color = c;
@@ -468,14 +501,20 @@ impl SpriteTab {
         ui.separator();
         ui.horizontal_wrapped(|ui| {
             if ui
-                .add_enabled(doc.history.can_undo(), egui::Button::new("↶ Deshacer"))
+                .add_enabled_ui(doc.history.can_undo(), |ui| {
+                    icons::button(ui, Icon::Undo, "Deshacer", ButtonStyle::Normal)
+                })
+                .inner
                 .on_hover_text("Ctrl+Z")
                 .clicked()
             {
                 doc.changed |= doc.history.undo(&mut doc.image);
             }
             if ui
-                .add_enabled(doc.history.can_redo(), egui::Button::new("↷ Rehacer"))
+                .add_enabled_ui(doc.history.can_redo(), |ui| {
+                    icons::button(ui, Icon::Redo, "Rehacer", ButtonStyle::Normal)
+                })
+                .inner
                 .on_hover_text("Ctrl+Y")
                 .clicked()
             {
@@ -527,7 +566,7 @@ impl SpriteTab {
                         "Para una animación, pon los cuadros en fila: 4 cuadros de 16×16 → 64×16.",
                     )
                     .small()
-                    .color(theme::DIM),
+                    .color(theme::dim()),
                 );
                 ui.horizontal(|ui| {
                     create = ui.button("Crear").clicked()
@@ -564,7 +603,7 @@ impl SpriteTab {
                         "El dibujo queda arriba a la izquierda; lo que sobre se recorta.",
                     )
                     .small()
-                    .color(theme::DIM),
+                    .color(theme::dim()),
                 );
                 ui.horizontal(|ui| {
                     apply = ui.button("Aplicar").clicked();
@@ -717,7 +756,7 @@ fn canvas(
                 }
             }
             if let Some([fw, fh]) = doc.frame.filter(|f| f[0] > 0 && f[1] > 0) {
-                let strong = Stroke::new(1.5, theme::ACCENT.gamma_multiply(0.7));
+                let strong = Stroke::new(1.5, theme::accent().gamma_multiply(0.7));
                 for x in (fw..doc.image.width).step_by(fw as usize) {
                     painter.vline(rect.left() + x as f32 * zoom, rect.y_range(), strong);
                 }
@@ -871,7 +910,7 @@ fn preview(ui: &mut egui::Ui, doc: &mut SpriteDoc, fps: f32, checker: Option<&Te
             "Vista previa".to_owned()
         })
         .small()
-        .color(theme::DIM),
+        .color(theme::dim()),
     );
     let (rect, _) = ui.allocate_exact_size(px * scale, Sense::hover());
     if let Some(checker) = checker {

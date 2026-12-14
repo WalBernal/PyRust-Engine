@@ -1,20 +1,28 @@
-//! IDE del motor (prototipo): una sola ventana para hacer el juego entero.
+//! IDE del motor: una sola ventana para hacer el juego entero.
 //!
-//! - **Código**: editor de Python con resaltado, números de línea, sangría
-//!   automática y salto a la línea de un error.
+//! - **Bienvenida**: proyectos recientes y crear uno nuevo desde la plantilla.
+//! - **Proyecto**: árbol con todos los archivos (crear, renombrar, borrar,
+//!   arrastrar archivos desde fuera).
+//! - **Código**: editor de Python (y JSON) que marca los errores mientras se
+//!   escribe, completa la API del motor, busca y reemplaza y salta a las
+//!   definiciones.
 //! - **Sprites**: editor de *pixel art* con paleta, herramientas, hojas de
 //!   cuadros y vista previa animada.
 //! - **Mapas**: pinta el tilemap de una escena con su leyenda (tiles y prefabs).
-//! - **Ejecutar** (F5): guarda todo y lanza el juego con `motor run`. Mientras
-//!   corre, cada vez que guardas el juego se actualiza (recarga en caliente).
+//! - **Ejecutar** (F5): guarda todo, revisa el proyecto y lanza el juego con
+//!   `motor run`. Mientras corre, cada vez que guardas el juego se actualiza.
 //!
 //! La idea es la de las "consolas de fantasía" (todo en un sitio), pero para
 //! juegos de cualquier resolución y con el motor completo detrás.
 
+mod api;
 mod app;
+mod check;
 mod code;
+mod config;
 mod highlight;
 mod history;
+mod icons;
 mod json_fmt;
 mod maps;
 mod pixels;
@@ -24,33 +32,49 @@ mod sprites;
 mod status;
 mod theme;
 mod tilemap;
+mod tree;
+#[cfg(test)]
+mod ui_tests;
 
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
+use std::sync::Arc;
 
-/// Qué abrir.
-#[derive(Debug, Clone)]
+pub use check::SyntaxChecker;
+
+/// Crea un proyecto nuevo (desde la plantilla) en una carpeta.
+pub type ProjectCreator = Arc<dyn Fn(&Path) -> Result<(), String> + Send + Sync>;
+
+/// Qué abrir y con qué herramientas.
+#[derive(Clone)]
 pub struct IdeOptions {
-    /// Carpeta del proyecto (con `proyecto.json`).
-    pub project: PathBuf,
+    /// Carpeta del proyecto (con `proyecto.json`); `None` muestra la bienvenida.
+    pub project: Option<PathBuf>,
     /// Archivo a abrir al empezar (relativo al proyecto), si se quiere.
     pub open: Option<String>,
     /// Ejecutable `motor` con el que se lanza el juego (`motor run`).
     pub motor_exe: PathBuf,
+    /// Contenido de `motor.pyi` (la API para completar y revisar nombres).
+    pub api_stub: String,
+    /// Revisa la sintaxis de un script sin ejecutarlo.
+    pub syntax_checker: Option<SyntaxChecker>,
+    /// Crea proyectos nuevos desde la bienvenida.
+    pub create_project: Option<ProjectCreator>,
+    /// Archivo de preferencias (`None`: `MOTOR_IDE_CONFIG` o el del usuario).
+    pub config_path: Option<PathBuf>,
 }
 
 /// Abre la ventana del IDE y no vuelve hasta que se cierra.
 pub fn run_ide(mut options: IdeOptions) -> Result<(), String> {
-    options.project = std::path::absolute(&options.project).map_err(|e| e.to_string())?;
-    let title = project::ProjectFiles::scan(&options.project).title;
+    if let Some(p) = &options.project {
+        options.project = Some(std::path::absolute(p).map_err(|e| e.to_string())?);
+    }
     let native = eframe::NativeOptions {
         viewport: eframe::egui::ViewportBuilder::default()
-            .with_title(if title.is_empty() {
-                "Motor IDE".to_owned()
-            } else {
-                format!("{title} — Motor IDE")
-            })
+            .with_title("Motor IDE")
             .with_inner_size([1440.0, 900.0])
             .with_min_inner_size([960.0, 600.0]),
+        // Las capturas de prueba siempre salen con el mismo tamaño.
+        persist_window: std::env::var_os("MOTOR_SCREENSHOT").is_none(),
         ..Default::default()
     };
     eframe::run_native(

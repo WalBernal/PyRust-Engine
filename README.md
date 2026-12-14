@@ -5,9 +5,13 @@ Núcleo en **Rust**, renderizado con **wgpu** (Vulkan / DirectX 12 / Metal / Web
 
 Diseño y roadmap completos: [docs/documento-de-diseno.md](docs/documento-de-diseno.md).
 
-| IDE: mapas (Etapa 4) | IDE: código, con un error marcado | IDE: sprites |
+| IDE: bienvenida (Etapa 5) | Código: error marcado antes de ejecutar | Mapas, tema claro |
 |---|---|---|
-| ![IDE: mapas](docs/img/ide_mapas.png) | ![IDE: código](docs/img/ide_codigo.png) | ![IDE: sprites](docs/img/ide_sprites.png) |
+| ![IDE: bienvenida](docs/img/ide_bienvenida.png) | ![IDE: código](docs/img/ide_codigo.png) | ![IDE: tema claro](docs/img/ide_claro.png) |
+
+| IDE: mapas | IDE: sprites |
+|---|---|
+| ![IDE: mapas](docs/img/ide_mapas.png) | ![IDE: sprites](docs/img/ide_sprites.png) |
 
 | Mazmorra (Etapa 3, solo Python) | Fin de la partida |
 |---|---|
@@ -23,7 +27,17 @@ Diseño y roadmap completos: [docs/documento-de-diseno.md](docs/documento-de-dis
 
 ## Estado
 
-### Etapa 4 — IDE propio (prototipo) 🟡
+### Etapa 5 — IDE v2 ✅
+
+- **Bienvenida**: proyectos recientes, «Abrir carpeta…» y «Nuevo juego» (con la plantilla). `motor ide` sin argumentos la muestra; el IDE recuerda el tema, los recientes y el tamaño de la ventana.
+- **Interfaz**: iconos propios dibujados por el IDE, tema claro y oscuro, árbol del proyecto (crear, renombrar, borrar a `.papelera/`, vista previa de imágenes, arrastrar imágenes y sonidos desde fuera), pestañas de archivos abiertos y una guía la primera vez. Al renombrar, se actualizan las referencias en escenas y prefabs.
+- **Código que funciona antes de ejecutarlo**: la sintaxis se revisa mientras se escribe (con `compile()` de Python, sin ejecutar nada) y también los nombres de la API (`Input.vectr` → «¿Quisiste decir 'vector'?»). Al pulsar ▶ Ejecutar se revisan todos los scripts, escenas y prefabs; si hay errores, el juego no se lanza y el editor salta al primero.
+- **Editor**: autocompletado de la API `motor` (Ctrl+Espacio) con su ayuda, buscar y reemplazar (Ctrl+F / Ctrl+H), comentar líneas (Ctrl+/) e ir a la definición (F12 o Ctrl+clic).
+- **Escenas**: herramienta «Mover entidades» (V) para seleccionar, arrastrar (Ctrl ajusta a la celda), duplicar y borrar entidades, con un inspector de componentes. Los prefabs tienen su propio panel con vista previa y botones para añadir componentes.
+- **Pausa y paso**: F6 pausa o continúa el juego y F10 avanza un cuadro. El IDE se lo pide al juego por su entrada estándar (`MOTOR_CONTROL=1`).
+- **Pruebas de la interfaz** con [`egui_kittest`](https://docs.rs/egui_kittest): crean un proyecto desde la bienvenida, escriben código, autocompletan, guardan y editan entidades como lo haría una persona.
+
+### Etapa 4 — IDE propio (prototipo) ✅
 
 - **`motor ide mi_juego`** abre el IDE (`crates/motor_ide`, hecho con [egui](https://www.egui.rs)): una sola ventana para programar, dibujar y montar escenas, sin depender de VS Code. Si la carpeta no existe, crea el proyecto.
 - **Código**: editor de Python con resaltado, números de línea, sangría automática y plantilla para scripts nuevos.
@@ -92,7 +106,21 @@ cargo install --path crates/motor_cli   # instala el comando `motor` (una vez)
 motor ide mi_juego                      # crea el proyecto y abre el IDE
 ```
 
-En el IDE, pulsa **▶ Ejecutar** (F5) y edita `scripts/jugador.py` con el juego abierto: cada vez que guardas (Ctrl+S), el juego cambia. Atajos: Ctrl+1/2/3 cambian de pestaña y Mayús+F5 detiene el juego. En el editor de sprites: B lápiz, E goma, G relleno, I cuentagotas, L línea, R rectángulo, Ctrl+Z/Y deshacer/rehacer y Ctrl+rueda zoom.
+En el IDE, pulsa **▶ Ejecutar** (F5) y edita `scripts/jugador.py` con el juego abierto: cada vez que guardas (Ctrl+S), el juego cambia.
+
+| Atajo | Acción |
+|---|---|
+| F5 / Mayús+F5 | Ejecutar / detener el juego |
+| F6 / F10 | Pausar o continuar / avanzar un cuadro |
+| Ctrl+S | Guardar todo |
+| Ctrl+1 / 2 / 3 | Pestaña Código / Sprites / Mapas |
+| Ctrl+Espacio | Autocompletar |
+| Ctrl+F / Ctrl+H | Buscar / reemplazar |
+| Ctrl+/ | Comentar o descomentar líneas |
+| F12 o Ctrl+clic | Ir a la definición |
+| B, E, G, I, L, R | Sprites: lápiz, goma, relleno, cuentagotas, línea, rectángulo |
+| V | Mapas: mover entidades (Supr las borra) |
+| Ctrl+Z / Ctrl+Y | Deshacer / rehacer (sprites y mapas) |
 
 Sin el IDE también se puede: `motor new mi_juego` crea el proyecto, `motor run mi_juego` lo ejecuta y cualquier editor sirve (VS Code tiene autocompletado gracias a `typings/`).
 
@@ -148,7 +176,7 @@ Captura automática (se guarda y el juego se cierra, útil para pruebas y docume
 $env:MOTOR_SCREENSHOT = "captura.png"; $env:MOTOR_SCREENSHOT_FRAME = "120"; cargo run -p pong
 ```
 
-También sirve con el IDE (`motor ide ...`). Con `MOTOR_IDE_EJECUTAR=1`, el IDE además lanza el juego al abrirse.
+También sirve con el IDE (`motor ide ...`). Con `MOTOR_IDE_EJECUTAR=1`, el IDE además lanza el juego al abrirse, y `MOTOR_IDE_CONFIG` usa otro archivo de preferencias (por defecto, `%APPDATA%\motor\ide.json`).
 
 ## Tu primer juego en Rust
 
@@ -262,10 +290,5 @@ docs/
 
 ## Siguiente
 
-- **IDE v2**:
-  - Juego dentro de la ventana, con Pausa/Paso.
-  - Colocar y mover entidades con el ratón.
-  - Inspector de componentes y prefabs.
-  - Autocompletado en el editor.
-  - Editor de sonidos.
-- **Etapa 5 — IA y herramientas**: servidor MCP (`run_game`, `screenshot`, `get_logs`...) para que un agente pueda crear, ejecutar y probar juegos.
+- **Etapa 6 — IA y herramientas**: servidor MCP con las mismas operaciones que el IDE, para que un agente pueda crear, ejecutar y probar juegos.
+- **Etapa 7 — Exportación y piloto en clase**: `motor export`, IDE instalable con Python incluido.

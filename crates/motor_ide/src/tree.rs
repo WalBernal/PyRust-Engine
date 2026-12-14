@@ -1,0 +1,412 @@
+//! Árbol del proyecto: todas las carpetas y archivos, con iconos, vista previa
+//! de imágenes y menú (crear, renombrar, borrar).
+
+use std::collections::HashMap;
+use std::path::Path;
+use std::time::SystemTime;
+
+use eframe::egui::{self, ColorImage, RichText, TextureHandle, TextureOptions};
+
+use crate::icons::{self, Icon};
+use crate::project::{full, relative};
+use crate::theme;
+
+/// Un archivo o carpeta.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Node {
+    /// Nombre (`jugador.py`).
+    pub name: String,
+    /// Ruta relativa (`scripts/jugador.py`).
+    pub rel: String,
+    /// ¿Es una carpeta?
+    pub is_dir: bool,
+    /// Contenido (si es carpeta), carpetas primero.
+    pub children: Vec<Node>,
+}
+
+/// Carpetas que no se muestran.
+const HIDDEN: &[&str] = &["__pycache__", "typings", "target", "node_modules"];
+
+/// Lee el árbol de `root`.
+pub fn scan(root: &Path) -> Vec<Node> {
+    scan_dir(root, root, 0)
+}
+
+fn scan_dir(root: &Path, dir: &Path, depth: usize) -> Vec<Node> {
+    let Ok(entries) = std::fs::read_dir(dir) else {
+        return Vec::new();
+    };
+    let mut nodes: Vec<Node> = entries
+        .flatten()
+        .filter_map(|e| {
+            let path = e.path();
+            let name = e.file_name().to_string_lossy().into_owned();
+            if name.starts_with('.') || HIDDEN.contains(&name.as_str()) {
+                return None;
+            }
+            let is_dir = path.is_dir();
+            Some(Node {
+                rel: relative(root, &path)?,
+                children: if is_dir && depth < 8 {
+                    scan_dir(root, &path, depth + 1)
+                } else {
+                    Vec::new()
+                },
+                name,
+                is_dir,
+            })
+        })
+        .collect();
+    nodes.sort_by(|a, b| {
+        (!a.is_dir, a.name.to_lowercase()).cmp(&(!b.is_dir, b.name.to_lowercase()))
+    });
+    nodes
+}
+
+/// Icono y color de un archivo según su tipo.
+pub fn file_icon(rel: &str) -> (Icon, egui::Color32) {
+    let lower = rel.to_lowercase();
+    if lower.ends_with(".py") {
+        (Icon::Script, egui::Color32::from_rgb(0x6f, 0xa8, 0xff))
+    } else if lower.ends_with(".png") {
+        (Icon::Image, egui::Color32::from_rgb(0xff, 0x8a, 0xc8))
+    } else if lower.ends_with(".wav") || lower.ends_with(".ogg") {
+        (Icon::Sound, egui::Color32::from_rgb(0x3a, 0xd1, 0xe0))
+    } else if lower.starts_with("prefabs/") && lower.ends_with(".json") {
+        (Icon::Prefab, egui::Color32::from_rgb(0xc0, 0x7a, 0xff))
+    } else if lower.ends_with(".json") && !lower.contains('/') {
+        (Icon::Document, theme::accent())
+    } else if lower.ends_with(".json") {
+        (Icon::Scene, egui::Color32::from_rgb(0x5c, 0xc1, 0x5a))
+    } else {
+        (Icon::Document, theme::dim())
+    }
+}
+
+/// Lo que pide el usuario desde el árbol.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum TreeAction {
+    /// Abrir un archivo.
+    Open(String),
+    /// Crear algo nuevo en una carpeta (`scripts`, `imagenes`...).
+    New(String),
+    /// Renombrar (abre el diálogo).
+    Rename(String),
+    /// Borrar (pide confirmación).
+    Delete(String),
+    /// Elegir esta escena como la inicial.
+    SetStartScene(String),
+    /// Ejecutar esta escena.
+    RunScene(String),
+}
+
+/// El panel del árbol.
+#[derive(Default)]
+pub struct ProjectTree {
+    /// Miniaturas de las imágenes (ruta → textura, fecha).
+    thumbs: HashMap<String, (TextureHandle, Option<SystemTime>)>,
+}
+
+impl ProjectTree {
+    /// Dibuja el árbol y devuelve lo que se pidió.
+    #[allow(clippy::too_many_arguments)]
+    pub fn ui(
+        &mut self,
+        ui: &mut egui::Ui,
+        root: &Path,
+        nodes: &[Node],
+        selected: Option<&str>,
+        dirty: &[String],
+        start_scene: &str,
+    ) -> Option<TreeAction> {
+        let mut action = None;
+        for node in nodes {
+            self.node(ui, root, node, selected, dirty, start_scene, &mut action);
+        }
+        action
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    fn node(
+        &mut self,
+        ui: &mut egui::Ui,
+        root: &Path,
+        node: &Node,
+        selected: Option<&str>,
+        dirty: &[String],
+        start_scene: &str,
+        action: &mut Option<TreeAction>,
+    ) {
+        if node.is_dir {
+            let id = ui.make_persistent_id(("arbol", &node.rel));
+            let state = egui::collapsing_header::CollapsingState::load_with_default_open(
+                ui.ctx(),
+                id,
+                !node.rel.contains('/'),
+            );
+            let open = state.is_open();
+            let header = state.show_header(ui, |ui| {
+                icons::show(
+                    ui,
+                    if open { Icon::FolderOpen } else { Icon::Folder },
+                    theme::accent(),
+                );
+                ui.label(RichText::new(&node.name).strong());
+            });
+            let (_, header_response, _) = header.body(|ui| {
+                for child in &node.children {
+                    self.node(ui, root, child, selected, dirty, start_scene, action);
+                }
+                if node.children.is_empty() {
+                    ui.label(RichText::new("(vacía)").small().color(theme::dim()));
+                }
+            });
+            header_response.response.context_menu(|ui| {
+                if let Some(label) = new_label(&node.rel)
+                    && ui.button(label).clicked()
+                {
+                    *action = Some(TreeAction::New(node.rel.clone()));
+                    ui.close();
+                }
+            });
+            return;
+        }
+
+        let (icon, color) = file_icon(&node.rel);
+        let is_selected = selected == Some(node.rel.as_str());
+        let is_dirty = dirty.contains(&node.rel);
+        let is_start = node.rel == start_scene;
+        let response = ui
+            .horizontal(|ui| {
+                ui.spacing_mut().item_spacing.x = 5.0;
+                icons::show(ui, icon, color);
+                let mut text = RichText::new(&node.name);
+                if is_dirty {
+                    text = text.italics();
+                }
+                let r = ui.selectable_label(is_selected, text);
+                if is_dirty {
+                    ui.label(RichText::new("●").color(theme::warning()))
+                        .on_hover_text("sin guardar");
+                }
+                if is_start {
+                    icons::show(ui, Icon::Flag, theme::accent())
+                        .on_hover_text("escena inicial del juego");
+                }
+                r
+            })
+            .inner;
+        let response = if node.rel.ends_with(".png") {
+            response.on_hover_ui(|ui| self.preview(ui, root, &node.rel))
+        } else {
+            response
+        };
+        if response.clicked() || response.double_clicked() {
+            *action = Some(TreeAction::Open(node.rel.clone()));
+        }
+        response.context_menu(|ui| {
+            if ui.button("Abrir").clicked() {
+                *action = Some(TreeAction::Open(node.rel.clone()));
+                ui.close();
+            }
+            if node.rel.starts_with("escenas/") && node.rel.ends_with(".json") {
+                if ui.button("▶ Probar esta escena").clicked() {
+                    *action = Some(TreeAction::RunScene(node.rel.clone()));
+                    ui.close();
+                }
+                if !is_start && ui.button("Usar como escena inicial").clicked() {
+                    *action = Some(TreeAction::SetStartScene(node.rel.clone()));
+                    ui.close();
+                }
+            }
+            if node.rel != "proyecto.json" {
+                if ui.button("Renombrar…").clicked() {
+                    *action = Some(TreeAction::Rename(node.rel.clone()));
+                    ui.close();
+                }
+                if ui.button("Mover a la papelera").clicked() {
+                    *action = Some(TreeAction::Delete(node.rel.clone()));
+                    ui.close();
+                }
+            }
+        });
+    }
+
+    fn preview(&mut self, ui: &mut egui::Ui, root: &Path, rel: &str) {
+        let path = full(root, rel);
+        let mtime = std::fs::metadata(&path).and_then(|m| m.modified()).ok();
+        let stale = self.thumbs.get(rel).is_none_or(|(_, t)| *t != mtime);
+        if stale && let Ok(img) = image::open(&path) {
+            let img = img.to_rgba8();
+            let size = [img.width() as usize, img.height() as usize];
+            let color = ColorImage::from_rgba_unmultiplied(size, img.as_raw());
+            let tex =
+                ui.ctx()
+                    .load_texture(format!("miniatura:{rel}"), color, TextureOptions::NEAREST);
+            self.thumbs.insert(rel.to_owned(), (tex, mtime));
+        }
+        if let Some((tex, _)) = self.thumbs.get(rel) {
+            let size = tex.resolution_vec2();
+            let scale = (160.0 / size.x.max(size.y)).clamp(1.0, 8.0).floor();
+            ui.image((tex.id(), size * scale));
+            ui.label(
+                RichText::new(format!("{}×{} px", size.x, size.y))
+                    .small()
+                    .color(theme::dim()),
+            );
+        }
+    }
+}
+
+/// Texto del menú "nuevo" según la carpeta.
+fn new_label(dir: &str) -> Option<&'static str> {
+    match dir.split('/').next() {
+        Some("scripts") => Some("Nuevo script…"),
+        Some("imagenes") => Some("Nueva imagen…"),
+        Some("escenas") => Some("Nueva escena…"),
+        Some("prefabs") => Some("Nuevo prefab…"),
+        _ => None,
+    }
+}
+
+/// Carpeta donde va un archivo que se arrastra al IDE (por su extensión).
+pub fn folder_for(name: &str) -> Option<&'static str> {
+    let lower = name.to_lowercase();
+    if lower.ends_with(".png") {
+        Some("imagenes")
+    } else if lower.ends_with(".wav") || lower.ends_with(".ogg") {
+        Some("sonidos")
+    } else if lower.ends_with(".py") {
+        Some("scripts")
+    } else if lower.ends_with(".json") {
+        Some("escenas")
+    } else if lower.ends_with(".ttf") || lower.ends_with(".otf") {
+        Some("fuentes")
+    } else {
+        None
+    }
+}
+
+/// Cambia en los archivos del proyecto las referencias a `from` por `to`
+/// (rutas de imágenes, sonidos y escenas, nombres de prefabs y módulos de
+/// scripts). Devuelve cuántos archivos cambió.
+pub fn update_references(root: &Path, from: &str, to: &str) -> usize {
+    let mut pairs: Vec<(String, String)> = vec![(format!("\"{from}\""), format!("\"{to}\""))];
+    let stem = |rel: &str, dir: &str, ext: &str| {
+        rel.strip_prefix(dir)
+            .and_then(|r| r.strip_suffix(ext))
+            .map(str::to_owned)
+    };
+    if let (Some(a), Some(b)) = (
+        stem(from, "prefabs/", ".json"),
+        stem(to, "prefabs/", ".json"),
+    ) {
+        pairs.push((
+            format!("\"prefab\": \"{a}\""),
+            format!("\"prefab\": \"{b}\""),
+        ));
+        pairs.push((format!("\"prefab\":\"{a}\""), format!("\"prefab\":\"{b}\"")));
+        pairs.push((format!("spawn(\"{a}\""), format!("spawn(\"{b}\"")));
+        pairs.push((format!("spawn('{a}'"), format!("spawn('{b}'")));
+    }
+    if let (Some(a), Some(b)) = (stem(from, "scripts/", ".py"), stem(to, "scripts/", ".py")) {
+        let (a, b) = (a.replace('/', "."), b.replace('/', "."));
+        pairs.push((format!("\"{a}."), format!("\"{b}.")));
+    }
+    let mut changed = 0;
+    let mut files = crate::project::list(root, "", "json");
+    files.extend(crate::project::list(root, "", "py"));
+    for rel in files {
+        if rel.starts_with('.') {
+            continue;
+        }
+        let path = full(root, &rel);
+        let Ok(text) = std::fs::read_to_string(&path) else {
+            continue;
+        };
+        let mut new = text.clone();
+        for (a, b) in &pairs {
+            new = new.replace(a, b);
+        }
+        if new != text && std::fs::write(&path, new).is_ok() {
+            changed += 1;
+        }
+    }
+    changed
+}
+
+/// Mueve `rel` a la papelera del proyecto (`.papelera/`), sin borrarlo del todo.
+pub fn move_to_trash(root: &Path, rel: &str) -> Result<String, String> {
+    let from = full(root, rel);
+    let stamp = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map_or(0, |d| d.as_secs());
+    let name = rel.replace('/', "_");
+    let to = root.join(".papelera").join(format!("{stamp}_{name}"));
+    std::fs::create_dir_all(to.parent().unwrap_or(root)).map_err(|e| e.to_string())?;
+    std::fs::rename(&from, &to).map_err(|e| format!("no se pudo mover {rel}: {e}"))?;
+    Ok(format!(
+        "{rel} se movió a la carpeta .papelera del proyecto (puedes recuperarlo de ahí)"
+    ))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn arbol_y_referencias() {
+        let dir = std::env::temp_dir()
+            .join("motor_ide_pruebas")
+            .join(format!("arbol-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        let files = [
+            ("proyecto.json", "{}"),
+            (
+                "escenas/a.json",
+                r#"{ "tilemap": { "imagen": "imagenes/t.png", "leyenda": { "o": { "prefab": "moneda" } } }, "entidades": [ { "componentes": { "script": "jugador.Jugador" } } ] }"#,
+            ),
+            ("prefabs/moneda.json", "{}"),
+            ("scripts/jugador.py", "Scene.spawn(\"moneda\", (0, 0))\n"),
+            ("scripts/__pycache__/x.pyc", ""),
+            ("imagenes/t.png", ""),
+        ];
+        for (rel, text) in files {
+            let p = full(&dir, rel);
+            std::fs::create_dir_all(p.parent().unwrap()).unwrap();
+            std::fs::write(p, text).unwrap();
+        }
+        let tree = scan(&dir);
+        let names: Vec<_> = tree.iter().map(|n| n.name.as_str()).collect();
+        assert_eq!(
+            names,
+            ["escenas", "imagenes", "prefabs", "scripts", "proyecto.json"]
+        );
+        assert_eq!(tree[3].children.len(), 1, "sin __pycache__");
+
+        assert_eq!(
+            update_references(&dir, "prefabs/moneda.json", "prefabs/oro.json"),
+            2
+        );
+        assert_eq!(
+            update_references(&dir, "imagenes/t.png", "imagenes/tiles.png"),
+            1
+        );
+        assert_eq!(
+            update_references(&dir, "scripts/jugador.py", "scripts/heroe.py"),
+            1
+        );
+        let scene = std::fs::read_to_string(full(&dir, "escenas/a.json")).unwrap();
+        assert!(scene.contains("\"prefab\": \"oro\""), "{scene}");
+        assert!(scene.contains("\"imagenes/tiles.png\""));
+        assert!(scene.contains("\"heroe.Jugador\""));
+        let py = std::fs::read_to_string(full(&dir, "scripts/jugador.py")).unwrap();
+        assert!(py.contains("spawn(\"oro\""));
+
+        let msg = move_to_trash(&dir, "imagenes/t.png").unwrap();
+        assert!(msg.contains(".papelera"));
+        assert!(!full(&dir, "imagenes/t.png").exists());
+        assert_eq!(folder_for("Salto.WAV"), Some("sonidos"));
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+}

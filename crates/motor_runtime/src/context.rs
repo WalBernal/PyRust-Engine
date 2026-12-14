@@ -45,6 +45,10 @@ pub struct Context {
     /// Simulación en pausa: no se llama a `fixed_update` ni avanzan la física
     /// y las animaciones. `update` y `render` siguen (para menús y mensajes).
     pub paused: bool,
+    /// Pausa del depurador (botón Pausa del IDE): congela también los scripts.
+    pub debug_paused: bool,
+    /// Estando en la pausa del depurador, avanzar un solo paso (se apaga sola).
+    pub debug_step: bool,
 
     pub(crate) renderer: Option<Renderer>,
     pub(crate) fps: FpsCounter,
@@ -79,6 +83,8 @@ impl Context {
             components: ComponentRegistry::default(),
             draw_world: true,
             paused: false,
+            debug_paused: false,
+            debug_step: false,
             renderer: None,
             fps: FpsCounter::default(),
             window_size: (0, 0),

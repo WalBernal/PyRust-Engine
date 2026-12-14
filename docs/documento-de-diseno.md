@@ -19,8 +19,8 @@ Un motor **pequeño, rápido y entendible** que:
 |---|---|
 | 2D sólido: sprites, tilemaps, texto, física, audio, UI | Competir con Unreal/Unity/Godot en funcionalidades |
 | Scripting en Python con recarga en caliente | Consolas (Switch/PS/Xbox) |
-| Editor visual (escena, jerarquía, inspector, assets) | Escribir un editor de código propio desde cero |
-| Exportar a Windows y Linux (Web como meta posterior) | Multijugador en red (se evalúa en etapa 8+) |
+| IDE propio: código, sprites, mapas y escenas en una ventana | Un IDE de código completo (depurador paso a paso, refactorizaciones, plugins) |
+| Exportar a Windows y Linux (Web como meta posterior) | Multijugador en red (se evalúa en etapa 9+) |
 | Código legible: el motor también es material didáctico | Gráficos AAA (ray tracing, GI, etc.) |
 
 ## 3. Principios de diseño
@@ -65,7 +65,7 @@ motor/
 │  ├─ motor_python/    # bindings PyO3, stubs .pyi, recarga de scripts
 │  ├─ motor_ffi/       # API estable en C (cbindgen) para plugins/otros lenguajes
 │  ├─ motor_runtime/   # une todo: el ejecutable del juego
-│  ├─ motor_editor/    # editor visual (egui + viewport wgpu)
+│  ├─ motor_ide/       # IDE propio (egui): código, sprites, mapas, escenas, consola
 │  ├─ motor_mcp/       # servidor MCP para agentes de IA
 │  └─ motor_cli/       # comando `motor`
 ├─ examples/           # pong, breakout, plataformas, top-down, ...
@@ -88,7 +88,7 @@ motor/
 | Serialización | `serde` + RON/JSON | Legible y versionable |
 | Python | `PyO3` | Bindings maduros, buen soporte de tipos |
 | ABI en C | `cbindgen` | Cabeceras `.h` automáticas |
-| Editor UI | `egui` (+ `egui_dock`) | Modo inmediato, rápido de iterar |
+| IDE | `egui` / `eframe` (OpenGL) | Modo inmediato, rápido de iterar. OpenGL para no arrastrar una segunda versión de `wgpu` |
 | Profiling | `tracy` (`tracing-tracy`) | Ver cuadro por cuadro dónde se va el tiempo |
 
 ## 5. Decisiones abiertas
@@ -100,7 +100,7 @@ motor/
 | D3 | Lenguaje de scripting | Python / Lua / Rhai / WASM | **Python** por la docencia. Costo: exportar a Web es difícil y las llamadas Python↔Rust son caras (ver §6.3). |
 | D4 | ¿Para qué C? | Núcleo / solo ABI | **Solo ABI** para plugins y bindings. Mantener el núcleo en un solo lenguaje reduce mucho la complejidad. |
 | D5 | Formato de escenas | RON / JSON | ✅ **JSON** (decidido en la Etapa 2): lo entienden la IA, los editores y cualquier lenguaje; claves en español. |
-| D6 | Editor de código | Propio / VS Code | **VS Code** (y forks: Antigravity, Cursor) vía extensión; el editor propio solo para escenas. |
+| D6 | Editor de código | Propio / VS Code | ✅ **IDE propio** (decidido en la Etapa 4): código, sprites y escenas en la misma ventana, como las «consolas de fantasía». VS Code (y Antigravity, Cursor) sigue funcionando como alternativa gracias a los stubs `.pyi`, pero ya no se desarrolla una extensión para él. |
 
 ## 6. Scripting en Python
 
@@ -133,7 +133,7 @@ Así funciona desde la Etapa 3 (ver `examples/mazmorra` y la plantilla de `motor
 ### 6.2 Características
 
 - **Hot reload:** se guarda el `.py` y el juego se actualiza sin reiniciar (conservando el estado cuando sea posible).
-- **Stubs `.pyi` generados** desde Rust → autocompletado y tipos en VS Code/Antigravity, y contexto preciso para la IA.
+- **Stubs `.pyi` generados** desde Rust → autocompletado y ayuda en el IDE (Etapa 5) y en VS Code/Antigravity, y contexto preciso para la IA.
 - **Errores amigables:** traza de Python con el archivo y línea del alumno, sin ruido de Rust; el juego se pausa en lugar de cerrarse.
 - **Modo "aula":** límites de tiempo por script y lista de módulos permitidos *(pendiente)*.
 
@@ -147,17 +147,19 @@ Cruzar la frontera Python↔Rust cuesta (~cientos de ns por llamada). Por eso:
 
 ## 7. Editor
 
-> **Cambio de rumbo (Etapa 4):** el editor es un **IDE propio** donde se programa, se dibujan los sprites y se montan las escenas, sin depender de VS Code o Antigravity. La v1 (prototipo) ya existe (`motor ide`, ver Etapa 4). La lista siguiente es la meta a largo plazo.
+> **Cambio de rumbo (Etapa 4):** el editor es un **IDE propio** donde se programa, se dibujan los sprites y se montan las escenas, sin depender de VS Code o Antigravity. La v1 (prototipo) ya existe (`motor ide`, ver Etapa 4); la v2 es la Etapa 5.
 
-Ventana única con paneles acoplables (egui_dock):
+Una sola ventana, organizada por pestañas de trabajo (como las «consolas de fantasía», pero sin límite de resolución):
 
-- **Viewport** con gizmos (mover/rotar/escalar), grid y cámara libre.
-- **Jerarquía** de entidades y **Inspector** de componentes (generado por reflexión; los campos de scripts Python también aparecen).
-- **Navegador de assets** con vista previa e importación por arrastrar y soltar.
-- **Play / Pause / Step**: el juego corre dentro del editor; al detenerlo, la escena vuelve a su estado original.
-- **Consola** (logs y errores de Python) y **profiler** básico (FPS, tiempo por sistema).
+- **Código:** editor de Python con resaltado, comprobación de errores mientras se escribe, autocompletado de la API `motor` y ayuda en línea.
+- **Sprites:** dibujo píxel a píxel, hojas de animación y paleta.
+- **Escenas:** tilemap por capas, entidades que se colocan y mueven con el ratón, **inspector** de componentes (los campos de los scripts de Python también aparecen) y editor de prefabs.
+- **Sonido** *(más adelante)*: efectos simples generados con parámetros, en la línea de `tools/generar_assets`.
+- **Proyecto:** árbol de archivos con vista previa, crear/renombrar/borrar, y arrastrar imágenes y sonidos desde fuera.
+- **Ejecutar / Pausa / Paso:** primero en una ventana aparte (v1) y, más adelante, dentro del IDE; al detenerlo, la escena vuelve a su estado original.
+- **Consola** (logs y errores de Python con salto a la línea) y **profiler** básico (FPS, tiempo por sistema).
 - **Deshacer/rehacer** basado en comandos (todo cambio = comando serializable; esto también lo reutiliza la IA).
-- Botón "Abrir en editor de código" → VS Code / Antigravity / Cursor en el archivo y línea correctos.
+- Opcional: «Abrir en VS Code» para quien prefiera su editor de siempre.
 
 ## 8. Integración con IA
 
@@ -170,8 +172,8 @@ La idea no es meter un chat dentro del editor, sino hacer que **el motor sea ope
    
    Así Claude Code, Gemini CLI/Antigravity u otro cliente MCP pueden crear niveles, depurar y probar el juego directamente.
 2. **Documentación para máquinas:** `llms.txt`, stubs `.pyi`, ejemplos cortos y un `AGENTS.md`/`CLAUDE.md` en cada plantilla de proyecto.
-3. **Escenas en texto** y **comandos del editor serializables** → la IA edita con las mismas operaciones que el usuario (con deshacer).
-4. **Panel opcional de asistente** en el editor que use el mismo MCP (proveedor configurable). Se hace al final: es lo más fácil y lo menos diferencial.
+3. **Escenas en texto** y **comandos del IDE serializables** → la IA edita con las mismas operaciones que el usuario (con deshacer). El IDE ya recarga los archivos que cambian fuera de él, así que se ve en vivo lo que hace el agente.
+4. **Panel opcional de asistente** en el IDE que use el mismo MCP (proveedor configurable). Se hace al final: es lo más fácil y lo menos diferencial.
 
 Uso docente: modo en que la IA **explica y da pistas** en vez de escribir la solución (configurable por el profesor en la plantilla).
 
@@ -211,7 +213,7 @@ Estimaciones para **una persona a tiempo parcial (~10–15 h/semana)**. Con apoy
 - **Hito:** un alumno (o tú, fingiendo serlo) hace un juego top-down **solo en Python**.
 - **Resultado:** `examples/mazmorra`, con 2 niveles, disparos, enemigos que persiguen, gemas, puertas, pociones, marcador y música, escrito solo en Python (4 scripts y archivos JSON). Python se incrusta en el ejecutable `motor` (crate `motor_cli`), que crea proyectos desde una plantilla (`motor new`) y los ejecuta (`motor run`). La API de Python usa nombres en inglés (`Input`, `Scene`, `Draw`, `Camera`, `Audio`, `Time`, `Game`, `Vec2`, `Entity`), y los mensajes y documentación van en español. Al guardar un `.py`, los objetos existentes cambian de clase y **conservan su estado**. Un error pausa el juego y muestra el archivo, la línea y una pista. El stub `.pyi` se escribe en `typings/` en cada `motor run` y una prueba comprueba que coincide con el módulo. Las pruebas del puente usan un modo sin ventana (`Headless`) que también servirá al futuro `run_game` del servidor MCP. **Pendiente:** el modo «aula» (límites de tiempo por script y módulos permitidos) y las consultas por lotes (§6.3), que se harán cuando un caso real los necesite.
 
-### Etapa 4 — Editor/IDE v1 (2–3 meses) 🟡 prototipo listo
+### Etapa 4 — Editor/IDE v1 (2–3 meses) ✅ completada (prototipo; el hito se cumplió en la Etapa 5)
 - Crear un IDE para la codificación, creación de sprites muy simples (pixel x pixel) y montar una escena con tileset / drag and drop.
 - egui + viewport, jerarquía, inspector por reflexión, navegador de assets.
 - Play/Pause/Step con restauración de escena, deshacer/rehacer por comandos.
@@ -224,35 +226,73 @@ Estimaciones para **una persona a tiempo parcial (~10–15 h/semana)**. Con apoy
 
   **▶ Ejecutar** (F5) guarda todo y lanza `motor run` como proceso aparte. Su salida va a la consola del IDE. Al guardar con el juego abierto, se recarga en caliente. Un error de Python marca la línea en el editor, y un clic en la consola salta a ella. La plantilla de `motor new` pasó a usar un tilemap con imágenes, para que se pueda editar en el IDE desde el primer momento.
   
-  **Pendiente para la v2:**
-  - Juego dentro de la ventana del IDE, con Pausa/Paso.
-  - Mover entidades sueltas con el ratón e inspector de componentes y prefabs, para cumplir del todo el hito «sin tocar archivos».
-  - Autocompletado en el editor de código.
-  - Editor de sonidos.
-  - Importar Tiled/LDtk.
-  - Varias capas de tiles.
+  Lo que falta para el hito (entidades, inspector, prefabs) y las mejoras de estética y uso pasan a la **Etapa 5**.
 
-### Etapa 5 — IA y herramientas (1 mes)
-- Servidor MCP, `llms.txt`, plantillas con `AGENTS.md`/`CLAUDE.md`.
-- Extensión ligera de VS Code (ejecutar juego, ver logs, snippets).
+### Etapa 5 — IDE v2: estética, facilidad de uso y código fiable (1–2 meses) ✅ completada
+Se hace **antes** que la IA y el piloto en clase por dos razones:
+- El IDE es lo primero que verá un alumno.
+- El MCP y el panel de asistente reutilizarán las operaciones del IDE (comandos con deshacer). Si el IDE se rehace después, habría que rehacerlos también.
+
+- **Estética coherente:**
+  - Iconos propios dibujados para el IDE (no emojis de fuente), tipografía y espaciado uniformes.
+  - Barra de herramientas con iconos y descripciones al pasar el ratón.
+  - Tema claro/oscuro.
+  - El IDE recuerda la disposición de los paneles y el último proyecto.
+- **Más intuitivo:**
+  - Pantalla de bienvenida: proyectos recientes, «Nuevo proyecto» desde plantillas y «Abrir ejemplo».
+  - Árbol de proyecto único con vista previa, para crear, renombrar y borrar archivos desde el IDE, y arrastrar imágenes y sonidos desde fuera.
+  - Pestañas de archivos abiertos.
+  - Diálogos de abrir/guardar del sistema.
+  - Atajos visibles en los menús y un recorrido guiado la primera vez.
+- **Código que funciona antes de ejecutarlo:**
+  - Comprobación de sintaxis mientras se escribe, con `compile()` de Python en el mismo proceso del IDE; los errores se subrayan en rojo.
+  - Al pulsar ▶ Ejecutar se revisan todos los scripts, escenas y prefabs. Si algo falla, no se lanza el juego y se muestra el archivo y la línea (también los errores de JSON).
+  - Autocompletado y ayuda de la API `motor` a partir del stub `.pyi`.
+  - Buscar/reemplazar, comentar líneas (Ctrl+/) e ir a la definición de una clase o función del proyecto.
+- **Escenas completas:**
+  - Colocar, mover y borrar entidades con el ratón.
+  - Inspector de componentes y de los campos de los scripts.
+  - Editor de prefabs.
+  - Varias capas de tiles.
+  - Importar mapas de Tiled/LDtk *(opcional)*.
+- **Juego:** Pausa/Paso. El juego dentro de la ventana del IDE es opcional en esta etapa; si complica demasiado, se queda para después.
+- **Calidad:** pruebas automáticas de la interfaz (`egui_kittest`) y capturas en el CI para que el IDE no se rompa sin que nadie lo note.
+- **Hito:** construir un nivel completo (mapa, enemigos con su script, prefabs y sprites) **sin salir del IDE ni tocar archivos a mano**. Además, alguien que no conoce el motor hace un juego pequeño desde la plantilla sin pedir ayuda sobre la interfaz.
+- **Resultado:**
+  - **Bienvenida y proyecto:** `motor ide` sin carpeta abre la bienvenida (recientes, «Abrir carpeta…» con el diálogo del sistema, «Nuevo juego» desde la plantilla). Un solo árbol de proyecto sustituye a las listas de cada pestaña: crea, renombra (y actualiza las referencias en escenas y prefabs), borra a `.papelera/`, marca la escena inicial, previsualiza imágenes y acepta imágenes y sonidos arrastrados desde fuera. Los archivos abiertos van en pestañas, con aviso si hay cambios sin guardar al cerrar.
+  - **Estética:** iconos vectoriales propios (módulo `icons`, sin emojis de fuente), barras de herramientas con descripciones, tema claro/oscuro y una guía la primera vez. Las preferencias se guardan en `%APPDATA%\motor\ide.json` (o `~/.config/motor/ide.json`), y eframe recuerda la ventana.
+  - **Código fiable:** `motor_python::check_syntax` compila el script con `compile()` en el proceso del IDE, sin ejecutarlo, y traduce los mensajes más comunes. Además, el IDE lee el stub `motor.pyi` para comprobar los nombres de la API y sugerir el correcto. Los errores se subrayan mientras se escribe (con 350 ms de espera) y se listan bajo el editor. Antes de ejecutar, `check_project` revisa todos los scripts, escenas y prefabs (JSON mal escrito, y prefabs, imágenes, sonidos, scripts o clases que no existen); si hay errores, el juego no se lanza y el editor salta al primero.
+  - **Editor:** autocompletado y ayuda de la API, buscar/reemplazar, comentar líneas e ir a la definición dentro del proyecto. Los prefabs tienen un panel con vista previa, la ayuda de cada componente y botones para añadirlos.
+  - **Escenas:** herramienta «Mover entidades» para seleccionar, arrastrar, duplicar y borrar las entidades sueltas (`"entidades"` del JSON), con inspector de posición, rotación, escala y componentes, todo con deshacer.
+  - **Pausa/Paso:** el IDE lanza el juego con `MOTOR_CONTROL=1` y le envía `pausa`, `seguir` y `paso` por la entrada estándar. El juego sigue dibujándose en pausa, y «paso» avanza exactamente un `fixed_update`. Como el juego es otro proceso, la escena original nunca se modifica: detenerlo ya equivale a restaurarla.
+  - **Calidad:** pruebas de la interfaz con `egui_kittest` (sin ventana ni GPU, así que corren en el CI): crear un proyecto desde la bienvenida, ver un error al escribir y al ejecutar, autocompletar y guardar, y editar entidades con deshacer. Las capturas de la documentación se generan con `MOTOR_SCREENSHOT` y `MOTOR_IDE_CONFIG`.
+  - **Pendiente:** varias capas de tiles, importar de Tiled/LDtk, un inspector con los campos propios de cada script (hoy se editan como JSON en el inspector de componentes), el juego dentro de la ventana del IDE y las capturas automáticas en el CI. La segunda parte del hito (alguien que no conoce el motor) se comprobará en el piloto de la Etapa 7.
+
+### Etapa 6 — IA y herramientas (1 mes)
+- Servidor MCP con las mismas operaciones que el IDE (crear script, pintar mapa, colocar entidad, ejecutar, `get_logs`, `screenshot`).
+- `llms.txt`, plantillas con `AGENTS.md`/`CLAUDE.md`.
+- El IDE muestra en vivo lo que cambia el agente y permite deshacerlo.
+- Panel de asistente en el IDE *(opcional)*, con el modo docente «explicar y dar pistas».
 - **Hito:** pedirle a un agente "crea un enemigo que patrulle entre dos puntos" y que lo haga, lo ejecute y lo verifique.
 
-### Etapa 6 — Exportación y piloto en clase (1 mes)
-- `motor export` → ejecutable Windows/Linux con assets empaquetados (Python embebido).
+### Etapa 7 — Exportación y piloto en clase (1 mes)
+- `motor export` y botón **Exportar** en el IDE → ejecutable Windows/Linux con assets empaquetados (Python embebido).
+- Instalador o `.zip` del IDE para alumnos, con Python incluido, para que no haya que instalar nada más.
 - UI de juego básica (botones, menús, barras de vida).
-- **Hito:** primer curso/taller real con alumnos; recoger feedback.
+- Modo «aula» (§6.2) y plantillas por tema (§9).
+- **Hito:** primer curso/taller real con alumnos; recoger feedback (sobre todo del IDE).
 
-### Etapa 7 — Optimización (continua)
+### Etapa 8 — Optimización (continua)
 - Profiling con Tracy, sistemas en paralelo (scheduler multihilo), culling, instancing, pools de memoria.
 - Benchmarks reproducibles (ej. 50 000 sprites a 60 FPS como meta 2D).
 
-### Etapa 8+ — 3D y avanzado (6–12+ meses, opcional)
+### Etapa 9+ — 3D y avanzado (6–12+ meses, opcional)
 - Render 3D: glTF, materiales PBR, sombras, iluminación, animación esquelética.
-- Cámara isométrica tipo ARPG, navmesh/pathfinding, partículas en GPU.
+- Cámara isométrica tipo ARPG, navmesh/pathfinding, partículas en GPU. El IDE necesitaría una vista 3D de la escena.
 - Exportación Web (WebGPU + WASM; requiere resolver Python en Web: Pyodide o un lenguaje alternativo para ese target).
 - Red/multijugador.
 
-**Resumen de tiempos:** motor 2D usable con Python + editor + IA ≈ **9–14 meses** a tiempo parcial. 3D de calidad decente: **1–2 años adicionales**.
+**Resumen de tiempos:** motor 2D usable con Python + IDE + IA ≈ **10–16 meses** a tiempo parcial. 3D de calidad decente: **1–2 años adicionales**.
 
 ## 11. Riesgos y mitigaciones
 
@@ -261,7 +301,8 @@ Estimaciones para **una persona a tiempo parcial (~10–15 h/semana)**. Con apoy
 | Alcance infinito ("un motor nunca se termina") | Cada etapa cierra con un juego; lista de no-objetivos explícita |
 | Rendimiento de Python | Regla §6.3; APIs por lotes; sistemas críticos en Rust |
 | Curva de Rust (lifetimes, borrow checker) | Empezar con patrones simples (ECS, handles en vez de referencias) |
-| Editor consume todo el tiempo | Editor mínimo; aprovechar VS Code para código |
+| El IDE consume todo el tiempo | Alcance cerrado por etapa (v1 prototipo, v2 pulido); nada de depurador ni plugins; VS Code sigue sirviendo como alternativa para el código |
+| El IDE se rompe sin que nadie lo note | Pruebas de interfaz y capturas automáticas en el CI (Etapa 5) |
 | Depender de la IA sin entender el código | La IA propone; tú revisas y documentas cada módulo (también sirve como material de clase) |
 | Cambios de API rompen proyectos de alumnos | Versionado semántico; congelar API por semestre |
 

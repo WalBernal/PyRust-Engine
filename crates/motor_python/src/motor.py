@@ -314,6 +314,60 @@ _HINTS = {
 }
 
 
+# Mensajes de sintaxis de Python más comunes, en español (patrón, traducción).
+_SYNTAX_ES = [
+    (r"invalid syntax\. Perhaps you forgot a comma\?", "Python no entiende esta línea: ¿falta una coma?"),
+    (r"invalid syntax\. Maybe you meant '==' or ':=' instead of '='\?",
+     "no se puede usar '=' aquí: para comparar se escribe '=='"),
+    (r"invalid syntax", "Python no entiende esta línea"),
+    (r"expected ':'", "falta ':' al final de la línea"),
+    (r"expected '(.+)'", r"falta '\1'"),
+    (r"'(.)' was never closed", r"el '\1' nunca se cierra"),
+    (r"unmatched '(.)'", r"sobra un '\1' (no hay ninguno abierto)"),
+    (r"closing parenthesis '(.)' does not match opening parenthesis '(.)'.*",
+     r"el '\1' no corresponde con el '\2' que se abrió"),
+    (r"unterminated triple-quoted string literal.*", "faltan las comillas triples que cierran el texto"),
+    (r"unterminated string literal.*", "faltan las comillas que cierran el texto"),
+    (r"unexpected indent", "sangría inesperada: esta línea tiene espacios de más al principio"),
+    (r"expected an indented block after '(\w+)' statement on line (\d+)",
+     r"falta sangría: lo que va dentro del '\1' de la línea \2 lleva 4 espacios más"),
+    (r"expected an indented block after function definition on line (\d+)",
+     r"falta sangría: el cuerpo de la función (línea \1) lleva 4 espacios más"),
+    (r"expected an indented block after class definition on line (\d+)",
+     r"falta sangría: el contenido de la clase (línea \1) lleva 4 espacios más"),
+    (r"expected an indented block.*", "falta sangría: el bloque lleva 4 espacios más"),
+    (r"unindent does not match any outer indentation level",
+     "la sangría no coincide con ninguna anterior: usa múltiplos de 4 espacios"),
+    (r"inconsistent use of tabs and spaces in indentation",
+     "se mezclan tabuladores y espacios en la sangría"),
+    (r"invalid character '(.)' \(U\+\w+\)", r"carácter no válido: '\1'"),
+    (r"invalid decimal literal", "número mal escrito (¿una letra pegada a un número?)"),
+    (r"Missing parentheses in call to 'print'.*", "faltan paréntesis: se escribe print(...)"),
+    (r"'return' outside function", "'return' solo puede ir dentro de una función"),
+    (r"cannot assign to (.+?)(?: here)?\. Maybe you meant '==' instead of '='\?",
+     "no se puede asignar aquí: para comparar se escribe '=='"),
+    (r"cannot assign to (.+)", r"no se puede asignar a \1"),
+]
+
+
+def _check_source(source, filename):
+    """Compila sin ejecutar. Devuelve ``None`` o ``(línea, columna, mensaje)``."""
+    import re
+
+    try:
+        compile(source, filename, "exec", dont_inherit=True)
+    except SyntaxError as e:
+        msg = e.msg or "error de sintaxis"
+        for pattern, spanish in _SYNTAX_ES:
+            if re.fullmatch(pattern, msg):
+                msg = re.sub(pattern, spanish, msg)
+                break
+        return (e.lineno or 1, e.offset or 0, msg)
+    except ValueError as e:
+        return (1, 0, str(e))
+    return None
+
+
 def _format_error(exc):
     """Explica un error mostrando solo las líneas de los archivos del proyecto."""
     lines = []

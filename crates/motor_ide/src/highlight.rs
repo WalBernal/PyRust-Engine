@@ -27,14 +27,16 @@ pub enum Kind {
     Decorator,
 }
 
-const KEYWORDS: &[&str] = &[
+/// Palabras reservadas de Python.
+pub const KEYWORDS: &[&str] = &[
     "and", "as", "assert", "async", "await", "break", "class", "continue", "def", "del", "elif",
     "else", "except", "finally", "for", "from", "global", "if", "import", "in", "is", "lambda",
     "match", "case", "nonlocal", "not", "or", "pass", "raise", "return", "try", "while", "with",
     "yield",
 ];
 const CONSTANTS: &[&str] = &["True", "False", "None", "self"];
-const BUILTINS: &[&str] = &[
+/// Funciones y tipos de Python.
+pub const BUILTINS: &[&str] = &[
     "abs",
     "all",
     "any",
@@ -240,6 +242,94 @@ pub fn auto_indent(old: &str, new: &str, cursor: usize) -> Option<(String, usize
             Some("return" | "pass" | "break" | "continue" | "raise")
         ) {
             indent = indent.saturating_sub(4);
+        }
+        if indent > 0 {
+            let at = char_to_byte(&text, cursor);
+            text.insert_str(at, &" ".repeat(indent));
+            cursor += indent;
+            changed = true;
+        }
+    }
+    changed.then_some((text, cursor))
+}
+
+/// Resaltado de JSON: claves (como definiciones), textos, números y
+/// `true`/`false`/`null`.
+pub fn tokenize_json(text: &str) -> Vec<(Range<usize>, Kind)> {
+    let mut out: Vec<(Range<usize>, Kind)> = Vec::new();
+    let bytes = text.as_bytes();
+    let mut i = 0;
+    let mut plain_start = 0;
+    let mut push = |r: Range<usize>, k: Kind, plain_start: &mut usize| {
+        if *plain_start < r.start {
+            out.push((*plain_start..r.start, Kind::Plain));
+        }
+        *plain_start = r.end;
+        out.push((r, k));
+    };
+    while i < bytes.len() {
+        match bytes[i] {
+            b'"' => {
+                let end = string_end(text, i);
+                let is_key = text[end..].trim_start().starts_with(':');
+                push(
+                    i..end,
+                    if is_key {
+                        Kind::Definition
+                    } else {
+                        Kind::String
+                    },
+                    &mut plain_start,
+                );
+                i = end;
+            }
+            b'-' | b'0'..=b'9' => {
+                let mut end = i + 1;
+                while end < bytes.len()
+                    && (bytes[end].is_ascii_digit()
+                        || matches!(bytes[end], b'.' | b'e' | b'E' | b'+' | b'-'))
+                {
+                    end += 1;
+                }
+                push(i..end, Kind::Number, &mut plain_start);
+                i = end;
+            }
+            c if c.is_ascii_alphabetic() => {
+                let end = word_end(bytes, i);
+                if matches!(&text[i..end], "true" | "false" | "null") {
+                    push(i..end, Kind::Constant, &mut plain_start);
+                }
+                i = end;
+            }
+            _ => i += 1,
+        }
+    }
+    if plain_start < text.len() {
+        out.push((plain_start..text.len(), Kind::Plain));
+    }
+    out
+}
+
+/// Sangría automática para JSON (2 espacios; más después de `{` o `[`).
+pub fn auto_indent_json(old: &str, new: &str, cursor: usize) -> Option<(String, usize)> {
+    let mut text = new.to_owned();
+    let mut cursor = cursor;
+    let mut changed = false;
+    if text.contains('\t') {
+        let tabs_before = text.chars().take(cursor).filter(|&c| c == '\t').count();
+        text = text.replace('\t', "  ");
+        cursor += tabs_before;
+        changed = true;
+    }
+    let inserted_newline = new.chars().count() == old.chars().count() + 1
+        && cursor > 0
+        && text.chars().nth(cursor - 1) == Some('\n');
+    if inserted_newline {
+        let byte = char_to_byte(&text, cursor - 1);
+        let prev_line = text[..byte].rsplit('\n').next().unwrap_or("");
+        let mut indent = prev_line.len() - prev_line.trim_start_matches(' ').len();
+        if prev_line.trim_end().ends_with(['{', '[']) {
+            indent += 2;
         }
         if indent > 0 {
             let at = char_to_byte(&text, cursor);

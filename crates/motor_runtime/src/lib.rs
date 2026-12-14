@@ -8,7 +8,9 @@ mod context;
 mod game;
 pub mod input;
 
-pub use app::{AppConfig, Headless, RunError, SCREENSHOT_ENV, SCREENSHOT_FRAME_ENV, run};
+pub use app::{
+    AppConfig, CONTROL_ENV, Headless, RunError, SCREENSHOT_ENV, SCREENSHOT_FRAME_ENV, run,
+};
 pub use assets::{AssetError, Assets};
 pub use context::Context;
 pub use game::Game;

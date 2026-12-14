@@ -21,6 +21,7 @@
 //! llamada (ver [`state`](crate::state)).
 
 mod api;
+mod check;
 mod color;
 mod entity;
 mod host;
@@ -30,6 +31,7 @@ mod project;
 mod state;
 mod vec2;
 
+pub use check::{SyntaxIssue, check_syntax};
 pub use host::{MOTOR_PY, PythonGame, init_python};
 pub use project::{CameraDef, PROJECT_FILE, Project, ProjectError, run_project};
 

@@ -9,6 +9,7 @@
 
 use std::path::{Path, PathBuf};
 use std::process::ExitCode;
+use std::sync::Arc;
 
 use motor_ide::{IdeOptions, run_ide};
 use motor_python::{PROJECT_FILE, Project, STUB, run_project};
@@ -153,13 +154,38 @@ fn create_project(dir: &Path) -> Result<(), String> {
 }
 
 fn cmd_ide(args: &[String]) -> Result<(), String> {
-    let dir = args
-        .first()
-        .map_or_else(|| PathBuf::from("."), PathBuf::from);
     let open = args.get(1).cloned();
     if args.len() > 2 {
         return Err("uso: motor ide [carpeta] [archivo]".to_owned());
     }
+    let project = match args.first() {
+        Some(dir) => Some(prepare_ide_project(PathBuf::from(dir))?),
+        // Sin carpeta: el proyecto de aquí, o la pantalla de bienvenida.
+        None if Path::new(PROJECT_FILE).is_file() => Some(PathBuf::from(".")),
+        None => None,
+    };
+    if let Some(dir) = &project {
+        refresh_stub(dir);
+    }
+    let motor_exe = std::env::current_exe().map_err(|e| e.to_string())?;
+    let checker: motor_ide::SyntaxChecker = Arc::new(|text: &str, rel: &str| {
+        motor_python::check_syntax(text, rel)
+            .map(|issue| issue.map(|i| (i.line, i.column, i.message)))
+    });
+    run_ide(IdeOptions {
+        project,
+        open,
+        motor_exe,
+        api_stub: STUB.to_owned(),
+        syntax_checker: Some(checker),
+        create_project: Some(Arc::new(|dir: &Path| create_project(dir))),
+        config_path: None,
+    })
+}
+
+/// La carpeta que se pasó a `motor ide`: si está vacía o no existe, crea ahí
+/// un proyecto nuevo.
+fn prepare_ide_project(dir: PathBuf) -> Result<PathBuf, String> {
     if !dir.join(PROJECT_FILE).is_file() {
         let empty = !dir.exists()
             || std::fs::read_dir(&dir)
@@ -174,13 +200,7 @@ fn cmd_ide(args: &[String]) -> Result<(), String> {
         create_project(&dir)?;
         println!("Proyecto nuevo creado en {}", dir.display());
     }
-    refresh_stub(&dir);
-    let motor_exe = std::env::current_exe().map_err(|e| e.to_string())?;
-    run_ide(IdeOptions {
-        project: dir,
-        open,
-        motor_exe,
-    })
+    Ok(dir)
 }
 
 fn cmd_run(args: &[String]) -> Result<(), String> {

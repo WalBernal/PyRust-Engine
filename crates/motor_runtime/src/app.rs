@@ -30,6 +30,10 @@ pub const SCREENSHOT_ENV: &str = "MOTOR_SCREENSHOT";
 /// Variable de entorno: cuadro en el que se hace la captura (por defecto 60).
 pub const SCREENSHOT_FRAME_ENV: &str = "MOTOR_SCREENSHOT_FRAME";
 
+/// Variable de entorno: si existe, el juego lee órdenes de su entrada estándar
+/// (una por línea): `pausa`, `seguir` y `paso`. La usa el IDE.
+pub const CONTROL_ENV: &str = "MOTOR_CONTROL";
+
 /// Configuración de la ventana y del bucle de juego.
 #[derive(Debug, Clone)]
 pub struct AppConfig {
@@ -227,6 +231,7 @@ struct App<G: Game> {
     shut_down: bool,
     auto_screenshot: Option<AutoScreenshot>,
     error: Option<RunError>,
+    control: Option<std::sync::mpsc::Receiver<String>>,
 }
 
 impl<G: Game> App<G> {
@@ -256,6 +261,17 @@ impl<G: Game> App<G> {
             shut_down: false,
             auto_screenshot: AutoScreenshot::from_env(),
             error: None,
+            control: std::env::var_os(CONTROL_ENV).map(|_| spawn_control_reader()),
+        }
+    }
+
+    /// Órdenes que llegan del IDE por la entrada estándar.
+    fn apply_control(&mut self) {
+        let Some(rx) = &self.control else {
+            return;
+        };
+        while let Ok(line) = rx.try_recv() {
+            apply_command(&mut self.ctx, line.trim().trim_start_matches('\u{feff}'));
         }
     }
 
@@ -303,6 +319,7 @@ impl<G: Game> App<G> {
         }
 
         // 3 y 4. Lógica y lista de dibujo
+        self.apply_control();
         simulate(&mut self.ctx, &mut self.game, &mut self.timestep);
 
         // 3. Aplicar lo que el juego pidió
@@ -354,11 +371,53 @@ impl<G: Game> App<G> {
     }
 }
 
+/// Lee la entrada estándar en otro hilo y pasa cada línea al bucle del juego.
+fn spawn_control_reader() -> std::sync::mpsc::Receiver<String> {
+    let (tx, rx) = std::sync::mpsc::channel();
+    std::thread::spawn(move || {
+        use std::io::BufRead;
+        for line in std::io::stdin().lock().lines() {
+            let Ok(line) = line else {
+                break;
+            };
+            if tx.send(line).is_err() {
+                break;
+            }
+        }
+    });
+    rx
+}
+
+/// Aplica una orden del IDE: `pausa`, `seguir` o `paso`.
+pub(crate) fn apply_command(ctx: &mut Context, command: &str) {
+    match command {
+        "pausa" => {
+            ctx.debug_paused = true;
+            log::info!("⏸ juego en pausa");
+        }
+        "seguir" => {
+            ctx.debug_paused = false;
+            log::info!("▶ juego en marcha");
+        }
+        "paso" => {
+            ctx.debug_paused = true;
+            ctx.debug_step = true;
+        }
+        "" => {}
+        other => log::warn!("orden desconocida del IDE: {other}"),
+    }
+}
+
 /// Lógica de un cuadro, común a la ventana y al modo sin ventana.
 fn simulate<G: Game>(ctx: &mut Context, game: &mut G, timestep: &mut FixedTimestep) {
     // Lógica: pasos fijos (juego + física), luego update y animaciones.
     // En pausa no avanza la simulación (ni se acumula tiempo para después).
-    let steps = if ctx.paused {
+    // En la pausa del depurador, "paso" avanza exactamente un paso fijo.
+    let stepping = ctx.debug_paused && ctx.debug_step && !ctx.paused;
+    let frozen = ctx.paused || (ctx.debug_paused && !stepping);
+    let steps = if stepping {
+        1
+    } else if frozen {
         0
     } else {
         timestep.advance(ctx.time.delta())
@@ -369,10 +428,13 @@ fn simulate<G: Game>(ctx: &mut Context, game: &mut G, timestep: &mut FixedTimest
         game.fixed_update(ctx);
         ctx.physics.step(&mut ctx.world, fixed_dt);
     }
-    if !ctx.paused {
+    if stepping {
+        systems::animate_sprites(&mut ctx.world, fixed_dt);
+    } else if !frozen {
         systems::animate_sprites(&mut ctx.world, ctx.time.delta_secs());
     }
     game.update(ctx);
+    ctx.debug_step = false;
 
     // Dibujo: posiciones finales, lo que dibuje el juego y el mundo.
     let alpha = timestep.alpha();
@@ -437,6 +499,11 @@ impl<G: Game> Headless<G> {
         for _ in 0..count {
             self.frame(delta_secs);
         }
+    }
+
+    /// Aplica una orden como las que manda el IDE (`pausa`, `seguir`, `paso`).
+    pub fn command(&mut self, command: &str) {
+        apply_command(&mut self.ctx, command);
     }
 }
 
@@ -524,5 +591,47 @@ impl<G: Game> ApplicationHandler for App<G> {
         if let Some(window) = &self.window {
             window.request_redraw();
         }
+    }
+}
+
+#[cfg(test)]
+mod control_tests {
+    use super::*;
+
+    #[derive(Default)]
+    struct Counter {
+        fixed: u32,
+        updates: u32,
+    }
+
+    impl Game for Counter {
+        fn fixed_update(&mut self, _ctx: &mut Context) {
+            self.fixed += 1;
+        }
+        fn update(&mut self, _ctx: &mut Context) {
+            self.updates += 1;
+        }
+    }
+
+    #[test]
+    fn pausa_y_paso_desde_el_ide() {
+        let mut sim = Headless::new(Context::headless(".", 60), Counter::default());
+        sim.start();
+        sim.frames(10, 1.0 / 60.0);
+        let running = sim.game.fixed;
+        assert!(running >= 9, "corre: {running}");
+        sim.command("pausa");
+        sim.frames(10, 1.0 / 60.0);
+        assert_eq!(sim.game.fixed, running, "en pausa no avanza");
+        sim.command("paso");
+        sim.frame(1.0 / 60.0);
+        assert_eq!(sim.game.fixed, running + 1, "un paso = un paso fijo");
+        assert!(sim.ctx.debug_paused && !sim.ctx.debug_step);
+        sim.frames(5, 1.0 / 60.0);
+        assert_eq!(sim.game.fixed, running + 1);
+        sim.command("seguir");
+        sim.frames(10, 1.0 / 60.0);
+        assert!(sim.game.fixed >= running + 10);
+        assert_eq!(sim.game.updates, 36, "update se llama siempre");
     }
 }
