@@ -2,7 +2,9 @@
   "titulo": "{{titulo}}",
   "ventana": [1280, 720],
   "escena": "escenas/principal.json",
-  "camara": { "alto": 360 },
+  "camara": { "alto": 240 },
+  "pixel_art": true,
   "gravedad": [0, 0],
-  "fondo": "#1d2433"
+  "unidad_fisica": 16,
+  "fondo": "#14151f"
 }

@@ -26,7 +26,7 @@ jobs:
 
       # Los scripts de los juegos se ejecutan con un Python incrustado (PyO3):
       # hace falta la biblioteca de Python para enlazar y para las pruebas.
-      - uses: actions/setup-python@v5
+      - uses: actions/setup-python@v6
         with:
           python-version: "3.13"
 

@@ -5,6 +5,10 @@ Núcleo en **Rust**, renderizado con **wgpu** (Vulkan / DirectX 12 / Metal / Web
 
 Diseño y roadmap completos: [docs/documento-de-diseno.md](docs/documento-de-diseno.md).
 
+| IDE: mapas (Etapa 4) | IDE: código, con un error marcado | IDE: sprites |
+|---|---|---|
+| ![IDE: mapas](docs/img/ide_mapas.png) | ![IDE: código](docs/img/ide_codigo.png) | ![IDE: sprites](docs/img/ide_sprites.png) |
+
 | Mazmorra (Etapa 3, solo Python) | Fin de la partida |
 |---|---|
 | ![Mazmorra](docs/img/mazmorra.png) | ![Mazmorra: victoria](docs/img/mazmorra_victoria.png) |
@@ -18,6 +22,15 @@ Diseño y roadmap completos: [docs/documento-de-diseno.md](docs/documento-de-dis
 | ![Pong](docs/img/pong.png) | ![Breakout](docs/img/breakout.png) | ![Sprites](docs/img/sprites.jpg) |
 
 ## Estado
+
+### Etapa 4 — IDE propio (prototipo) 🟡
+
+- **`motor ide mi_juego`** abre el IDE (`crates/motor_ide`, hecho con [egui](https://www.egui.rs)): una sola ventana para programar, dibujar y montar escenas, sin depender de VS Code. Si la carpeta no existe, crea el proyecto.
+- **Código**: editor de Python con resaltado, números de línea, sangría automática y plantilla para scripts nuevos.
+- **Sprites**: dibujo píxel a píxel (lápiz, goma, relleno, cuentagotas, línea, rectángulos) con una paleta propia de 32 colores, zoom, cuadrícula de la hoja de sprites, vista previa animada y deshacer/rehacer.
+- **Mapas**: pinta el tilemap de cada escena (pincel, relleno, goma) y edita la leyenda: qué tile dibuja cada letra, si es sólida y qué prefab crea. Los prefabs se ven con su sprite.
+- **▶ Ejecutar (F5)**: guarda todo y abre el juego. Su salida aparece en la consola del IDE y, al guardar, el juego en marcha se actualiza. Un error de Python marca la línea en rojo, y un clic en la consola lleva a ella.
+- La plantilla de `motor new` usa ahora un mapa con imágenes (tiles, jugador y monedas animadas), listo para editar en el IDE.
 
 ### Etapa 3 — Scripting en Python ✅
 
@@ -76,11 +89,12 @@ Diseño y roadmap completos: [docs/documento-de-diseno.md](docs/documento-de-dis
 
 ```powershell
 cargo install --path crates/motor_cli   # instala el comando `motor` (una vez)
-motor new mi_juego
-motor run mi_juego
+motor ide mi_juego                      # crea el proyecto y abre el IDE
 ```
 
-Abre la carpeta `mi_juego` en VS Code y edita `scripts/jugador.py` con el juego abierto:
+En el IDE, pulsa **▶ Ejecutar** (F5) y edita `scripts/jugador.py` con el juego abierto: cada vez que guardas (Ctrl+S), el juego cambia. Atajos: Ctrl+1/2/3 cambian de pestaña y Mayús+F5 detiene el juego. En el editor de sprites: B lápiz, E goma, G relleno, I cuentagotas, L línea, R rectángulo, Ctrl+Z/Y deshacer/rehacer y Ctrl+rueda zoom.
+
+Sin el IDE también se puede: `motor new mi_juego` crea el proyecto, `motor run mi_juego` lo ejecuta y cualquier editor sirve (VS Code tiene autocompletado gracias a `typings/`).
 
 ```python
 from motor import Input, Script
@@ -99,11 +113,12 @@ class Jugador(Script):
 
 Un proyecto tiene `proyecto.json` (título, ventana, cámara, gravedad), `escenas/`, `prefabs/`, `scripts/`, `imagenes/` y `sonidos/`. En la escena, un script se asigna como componente: `"script": "jugador.Jugador"`, o `{"clase": "jugador.Jugador", "velocidad": 200}` para cambiar sus campos.
 
-Otras opciones: `motor run --escena escenas/otra.json`, `motor run --sin-recarga` y `motor stubs` (solo actualiza `typings/motor.pyi`). Sin instalarlo, también funciona `cargo run -p motor_cli -- run mi_juego`.
+Otras opciones: `motor ide mi_juego scripts/jugador.py` (abre ese archivo), `motor run --escena escenas/otra.json`, `motor run --sin-recarga` y `motor stubs` (solo actualiza `typings/motor.pyi`). Sin instalarlo, también funciona `cargo run -p motor_cli -- ide mi_juego`.
 
 ## Ejemplos
 
 ```powershell
+cargo run -p motor_cli -- ide examples/mazmorra   # abre la mazmorra en el IDE
 cargo run -p motor_cli -- run examples/mazmorra   # WASD, Espacio o clic dispara (Python)
 cargo run -p plataformas                # ←/→ y Espacio, R reinicia, M música
 cargo run -p pong                       # W/S, 2 = dos jugadores, P = pausa
@@ -132,6 +147,8 @@ Captura automática (se guarda y el juego se cierra, útil para pruebas y docume
 ```powershell
 $env:MOTOR_SCREENSHOT = "captura.png"; $env:MOTOR_SCREENSHOT_FRAME = "120"; cargo run -p pong
 ```
+
+También sirve con el IDE (`motor ide ...`). Con `MOTOR_IDE_EJECUTAR=1`, el IDE además lanza el juego al abrirse.
 
 ## Tu primer juego en Rust
 
@@ -228,7 +245,8 @@ crates/
   motor_audio/    sonido y música (kira)
   motor_runtime/  ventana, bucle de juego, input, assets con recarga en caliente, `Context` y trait `Game`
   motor_python/   Python incrustado (PyO3): módulo `motor`, scripts, recarga, errores y stub `.pyi`
-  motor_cli/      comando `motor` (new, run, stubs) y plantilla de proyecto
+  motor_ide/      IDE (egui): código, sprites, mapas, consola y ejecución del juego
+  motor_cli/      comando `motor` (new, ide, run, stubs) y plantilla de proyecto
 examples/
   mazmorra/       Etapa 3: juego top-down solo en Python (proyecto de `motor`, no de Cargo)
   hola_ventana/   Etapa 0
@@ -242,6 +260,12 @@ docs/
   documento-de-diseno.md
 ```
 
-## Siguiente: Etapa 4 — Editor v1
+## Siguiente
 
-Editor visual con `egui`: vista de la escena con gizmos, jerarquía, inspector (incluidos los campos de los scripts de Python), navegador de assets y Play/Pausa dentro del editor.
+- **IDE v2**:
+  - Juego dentro de la ventana, con Pausa/Paso.
+  - Colocar y mover entidades con el ratón.
+  - Inspector de componentes y prefabs.
+  - Autocompletado en el editor.
+  - Editor de sonidos.
+- **Etapa 5 — IA y herramientas**: servidor MCP (`run_game`, `screenshot`, `get_logs`...) para que un agente pueda crear, ejecutar y probar juegos.

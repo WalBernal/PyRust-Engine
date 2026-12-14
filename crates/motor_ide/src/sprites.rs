@@ -1,0 +1,882 @@
+//! Pestaña de sprites: editor de *pixel art* con hoja de cuadros y vista previa.
+
+use std::path::Path;
+use std::time::SystemTime;
+
+use eframe::egui::{
+    self, Color32, ColorImage, Id, Pos2, Rect, RichText, ScrollArea, Sense, Stroke, TextureHandle,
+    TextureOptions, pos2, vec2,
+};
+
+use crate::history::History;
+use crate::pixels::{PixelImage, Rgba, TRANSPARENT};
+use crate::project::{self, ProjectFiles, full, valid_name};
+use crate::status::Status;
+use crate::theme;
+
+/// Herramienta de dibujo.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Tool {
+    /// Pinta píxel a píxel.
+    Pencil,
+    /// Borra (pinta transparente).
+    Eraser,
+    /// Bote de pintura.
+    Fill,
+    /// Toma el color de un píxel.
+    Picker,
+    /// Línea recta.
+    Line,
+    /// Rectángulo (borde).
+    Rect,
+    /// Rectángulo relleno.
+    FilledRect,
+}
+
+impl Tool {
+    const ALL: [Tool; 7] = [
+        Tool::Pencil,
+        Tool::Eraser,
+        Tool::Fill,
+        Tool::Picker,
+        Tool::Line,
+        Tool::Rect,
+        Tool::FilledRect,
+    ];
+
+    fn label(self) -> &'static str {
+        match self {
+            Tool::Pencil => "✏ Lápiz (B)",
+            Tool::Eraser => "□ Goma (E)",
+            Tool::Fill => "▧ Relleno (G)",
+            Tool::Picker => "◎ Cuentagotas (I)",
+            Tool::Line => "╱ Línea (L)",
+            Tool::Rect => "□ Rectángulo (R)",
+            Tool::FilledRect => "■ Caja (Mayús+R)",
+        }
+    }
+}
+
+struct Stroke2 {
+    before: PixelImage,
+    start: (i32, i32),
+    last: (i32, i32),
+}
+
+struct SpriteDoc {
+    rel: String,
+    image: PixelImage,
+    saved: PixelImage,
+    history: History<PixelImage>,
+    texture: Option<TextureHandle>,
+    changed: bool,
+    /// Tamaño de cada cuadro si la imagen es una hoja de sprites.
+    frame: Option<[u32; 2]>,
+    zoom: Option<f32>,
+    stroke: Option<Stroke2>,
+    mtime: Option<SystemTime>,
+}
+
+impl SpriteDoc {
+    fn dirty(&self) -> bool {
+        self.image != self.saved
+    }
+
+    fn frames(&self) -> Vec<Rect> {
+        let Some([fw, fh]) = self.frame.filter(|f| f[0] > 0 && f[1] > 0) else {
+            return vec![Rect::from_min_max(Pos2::ZERO, pos2(1.0, 1.0))];
+        };
+        let (w, h) = (self.image.width as f32, self.image.height as f32);
+        let mut out = Vec::new();
+        for y in 0..(self.image.height / fh) {
+            for x in 0..(self.image.width / fw) {
+                let min = pos2((x * fw) as f32 / w, (y * fh) as f32 / h);
+                out.push(Rect::from_min_size(min, vec2(fw as f32 / w, fh as f32 / h)));
+            }
+        }
+        if out.is_empty() {
+            out.push(Rect::from_min_max(Pos2::ZERO, pos2(1.0, 1.0)));
+        }
+        out
+    }
+}
+
+struct NewImage {
+    name: String,
+    width: u32,
+    height: u32,
+}
+
+/// Estado de la pestaña de sprites.
+pub struct SpriteTab {
+    docs: Vec<SpriteDoc>,
+    current: Option<String>,
+    tool: Tool,
+    color: Rgba,
+    show_grid: bool,
+    fps: f32,
+    new_image: Option<NewImage>,
+    resize: Option<[u32; 2]>,
+    checker: Option<TextureHandle>,
+}
+
+impl Default for SpriteTab {
+    fn default() -> Self {
+        let [r, g, b] = theme::PALETTE[8];
+        Self {
+            docs: Vec::new(),
+            current: None,
+            tool: Tool::Pencil,
+            color: [r, g, b, 255],
+            show_grid: true,
+            fps: 8.0,
+            new_image: None,
+            resize: None,
+            checker: None,
+        }
+    }
+}
+
+fn mtime(path: &Path) -> Option<SystemTime> {
+    std::fs::metadata(path).and_then(|m| m.modified()).ok()
+}
+
+fn color32(c: Rgba) -> Color32 {
+    Color32::from_rgba_unmultiplied(c[0], c[1], c[2], c[3])
+}
+
+impl SpriteTab {
+    /// Abre (o pasa a) una imagen.
+    pub fn open(&mut self, root: &Path, rel: &str) -> Result<(), String> {
+        if !self.docs.iter().any(|d| d.rel == rel) {
+            let path = full(root, rel);
+            let image = PixelImage::load(&path)?;
+            self.docs.push(SpriteDoc {
+                rel: rel.to_owned(),
+                saved: image.clone(),
+                image,
+                history: History::new(200),
+                texture: None,
+                changed: true,
+                frame: project::frame_size_for(root, rel),
+                zoom: None,
+                stroke: None,
+                mtime: mtime(&path),
+            });
+        }
+        self.current = Some(rel.to_owned());
+        Ok(())
+    }
+
+    /// Imágenes con cambios sin guardar.
+    pub fn dirty_files(&self) -> Vec<String> {
+        self.docs
+            .iter()
+            .filter(|d| d.dirty())
+            .map(|d| d.rel.clone())
+            .collect()
+    }
+
+    fn save(&mut self, root: &Path, rel: &str) -> Result<String, String> {
+        let doc = self
+            .docs
+            .iter_mut()
+            .find(|d| d.rel == rel)
+            .ok_or("imagen no abierta")?;
+        let path = full(root, rel);
+        doc.image.save(&path)?;
+        doc.saved = doc.image.clone();
+        doc.mtime = mtime(&path);
+        Ok(format!("Guardada {rel}"))
+    }
+
+    /// Guarda la imagen actual.
+    pub fn save_current(&mut self, root: &Path) -> Result<String, String> {
+        let rel = self
+            .current
+            .clone()
+            .ok_or("no hay ninguna imagen abierta")?;
+        self.save(root, &rel)
+    }
+
+    /// Guarda todas las imágenes modificadas. Devuelve las rutas guardadas.
+    pub fn save_all(&mut self, root: &Path) -> Result<Vec<String>, String> {
+        let dirty = self.dirty_files();
+        for rel in &dirty {
+            self.save(root, rel)?;
+        }
+        Ok(dirty)
+    }
+
+    /// Recarga las imágenes sin cambios que se modificaron fuera del IDE.
+    pub fn reload_changed(&mut self, root: &Path) {
+        for doc in &mut self.docs {
+            let path = full(root, &doc.rel);
+            let now = mtime(&path);
+            if now != doc.mtime && !doc.dirty() && doc.stroke.is_none() {
+                if let Ok(img) = PixelImage::load(&path) {
+                    doc.saved = img.clone();
+                    doc.image = img;
+                    doc.changed = true;
+                }
+                doc.mtime = now;
+            }
+        }
+    }
+
+    fn create_image(&mut self, root: &Path, new: &NewImage) -> Result<String, String> {
+        let name = new.name.trim();
+        if !valid_name(name) {
+            return Err("usa solo letras, números y _ para el nombre".to_owned());
+        }
+        let rel = format!("imagenes/{name}.png");
+        let path = full(root, &rel);
+        if path.exists() {
+            return Err(format!("{rel} ya existe"));
+        }
+        PixelImage::new(new.width.max(1), new.height.max(1)).save(&path)?;
+        self.open(root, &rel)?;
+        Ok(format!("Creada {rel}"))
+    }
+
+    /// Dibuja la pestaña.
+    pub fn ui(
+        &mut self,
+        ui: &mut egui::Ui,
+        root: &Path,
+        files: &ProjectFiles,
+        status: &mut Status,
+    ) {
+        let ctx = ui.ctx().clone();
+        if self.checker.is_none() {
+            let a = Color32::from_gray(0x2c);
+            let b = Color32::from_gray(0x38);
+            let img = ColorImage::new([2, 2], vec![a, b, b, a]);
+            self.checker = Some(ctx.load_texture("ajedrez", img, TextureOptions::NEAREST_REPEAT));
+        }
+
+        egui::Panel::left("sprite_files")
+            .resizable(true)
+            .default_size(210.0)
+            .show(ui, |ui| {
+                ui.add_space(6.0);
+                ui.heading("Imágenes");
+                ui.add_space(4.0);
+                ScrollArea::vertical().show(ui, |ui| {
+                    for rel in &files.images {
+                        let dirty = self.docs.iter().any(|d| &d.rel == rel && d.dirty());
+                        let name = rel.trim_start_matches("imagenes/");
+                        let label = if dirty {
+                            format!("● {name}")
+                        } else {
+                            name.to_owned()
+                        };
+                        if ui
+                            .selectable_label(self.current.as_deref() == Some(rel), label)
+                            .clicked()
+                            && let Err(e) = self.open(root, rel)
+                        {
+                            status.error(e);
+                        }
+                    }
+                    ui.add_space(8.0);
+                    if ui.button("+ Nueva imagen").clicked() {
+                        self.new_image = Some(NewImage {
+                            name: String::new(),
+                            width: 16,
+                            height: 16,
+                        });
+                    }
+                });
+            });
+
+        let current = self.current.clone();
+        let idx = current
+            .as_ref()
+            .and_then(|rel| self.docs.iter().position(|d| &d.rel == rel));
+
+        egui::Panel::right("sprite_tools")
+            .resizable(false)
+            .exact_size(250.0)
+            .show(ui, |ui| {
+                ScrollArea::vertical().show(ui, |ui| self.tools_panel(ui, idx, root, status));
+            });
+
+        egui::CentralPanel::default_margins().show(ui, |ui| {
+            let Some(i) = idx else {
+                ui.centered_and_justified(|ui| {
+                    ui.label(
+                        RichText::new("Elige una imagen a la izquierda o crea una nueva.")
+                            .color(theme::DIM),
+                    );
+                });
+                return;
+            };
+            self.shortcuts(ui, i);
+            let doc = &mut self.docs[i];
+            ui.horizontal(|ui| {
+                ui.label(RichText::new(&doc.rel).strong());
+                ui.label(
+                    RichText::new(format!("{}×{} px", doc.image.width, doc.image.height))
+                        .color(theme::DIM),
+                );
+                if doc.dirty() {
+                    ui.label(RichText::new("● sin guardar").color(theme::WARNING));
+                }
+            });
+            let checker = self.checker.clone();
+            let picked = canvas(
+                ui,
+                doc,
+                self.tool,
+                self.color,
+                self.show_grid,
+                checker.as_ref(),
+            );
+            if let Some(c) = picked {
+                self.color = c;
+            }
+        });
+
+        self.dialogs(&ctx, root, status);
+    }
+
+    fn shortcuts(&mut self, ui: &mut egui::Ui, i: usize) {
+        if ui.ctx().egui_wants_keyboard_input() {
+            return;
+        }
+        let doc = &mut self.docs[i];
+        ui.input_mut(|input| {
+            use egui::{Key, Modifiers};
+            if input.consume_key(Modifiers::COMMAND, Key::Z) {
+                doc.changed |= doc.history.undo(&mut doc.image);
+            }
+            if input.consume_key(Modifiers::COMMAND, Key::Y)
+                || input.consume_key(Modifiers::COMMAND | Modifiers::SHIFT, Key::Z)
+            {
+                doc.changed |= doc.history.redo(&mut doc.image);
+            }
+            for (key, tool) in [
+                (Key::B, Tool::Pencil),
+                (Key::E, Tool::Eraser),
+                (Key::G, Tool::Fill),
+                (Key::I, Tool::Picker),
+                (Key::L, Tool::Line),
+            ] {
+                if input.consume_key(Modifiers::NONE, key) {
+                    self.tool = tool;
+                }
+            }
+            if input.consume_key(Modifiers::SHIFT, Key::R) {
+                self.tool = Tool::FilledRect;
+            }
+            if input.consume_key(Modifiers::NONE, Key::R) {
+                self.tool = Tool::Rect;
+            }
+        });
+    }
+
+    fn tools_panel(
+        &mut self,
+        ui: &mut egui::Ui,
+        idx: Option<usize>,
+        root: &Path,
+        status: &mut Status,
+    ) {
+        ui.add_space(6.0);
+        ui.heading("Herramientas");
+        for tool in Tool::ALL {
+            ui.selectable_value(&mut self.tool, tool, tool.label());
+        }
+        ui.label(
+            RichText::new("Clic derecho: tomar color")
+                .small()
+                .color(theme::DIM),
+        );
+
+        ui.separator();
+        ui.heading("Color");
+        ui.horizontal(|ui| {
+            let (rect, _) = ui.allocate_exact_size(vec2(36.0, 36.0), Sense::hover());
+            swatch(ui, rect, self.color, true);
+            let mut c = color32(self.color);
+            if ui.color_edit_button_srgba(&mut c).changed() {
+                self.color = c.to_srgba_unmultiplied();
+            }
+            ui.label(RichText::new(project::to_hex(self.color)).monospace());
+        });
+        ui.add_space(4.0);
+        let mut palette: Vec<Rgba> = vec![TRANSPARENT];
+        palette.extend(theme::PALETTE.iter().map(|&[r, g, b]| [r, g, b, 255]));
+        if let Some(c) = palette_grid(ui, &palette, self.color, "paleta") {
+            self.color = c;
+            if self.tool == Tool::Picker {
+                self.tool = Tool::Pencil;
+            }
+        }
+        if let Some(i) = idx {
+            let used = self.docs[i].image.used_colors(24);
+            if !used.is_empty() {
+                ui.label(
+                    RichText::new("Colores de esta imagen")
+                        .small()
+                        .color(theme::DIM),
+                );
+                if let Some(c) = palette_grid(ui, &used, self.color, "usados") {
+                    self.color = c;
+                }
+            }
+        }
+
+        let Some(i) = idx else {
+            return;
+        };
+        ui.separator();
+        ui.heading("Vista");
+        let doc = &mut self.docs[i];
+        let mut zoom = doc.zoom.unwrap_or(8.0);
+        if ui
+            .add(
+                egui::Slider::new(&mut zoom, 1.0..=48.0)
+                    .step_by(1.0)
+                    .text("zoom"),
+            )
+            .changed()
+        {
+            doc.zoom = Some(zoom);
+        }
+        ui.checkbox(&mut self.show_grid, "Cuadrícula");
+
+        let mut sheet = doc.frame.is_some();
+        if ui
+            .checkbox(&mut sheet, "Hoja de cuadros (animación)")
+            .changed()
+        {
+            doc.frame = sheet.then_some([doc.image.height.min(doc.image.width); 2]);
+        }
+        if let Some(frame) = &mut doc.frame {
+            ui.horizontal(|ui| {
+                ui.label("Cuadro:");
+                ui.add(egui::DragValue::new(&mut frame[0]).range(1..=doc.image.width));
+                ui.label("×");
+                ui.add(egui::DragValue::new(&mut frame[1]).range(1..=doc.image.height));
+            });
+            ui.add(egui::Slider::new(&mut self.fps, 1.0..=30.0).text("cuadros/s"));
+        }
+        preview(ui, doc, self.fps, self.checker.as_ref());
+
+        ui.separator();
+        ui.horizontal_wrapped(|ui| {
+            if ui
+                .add_enabled(doc.history.can_undo(), egui::Button::new("↶ Deshacer"))
+                .on_hover_text("Ctrl+Z")
+                .clicked()
+            {
+                doc.changed |= doc.history.undo(&mut doc.image);
+            }
+            if ui
+                .add_enabled(doc.history.can_redo(), egui::Button::new("↷ Rehacer"))
+                .on_hover_text("Ctrl+Y")
+                .clicked()
+            {
+                doc.changed |= doc.history.redo(&mut doc.image);
+            }
+            if ui.button("Tamaño…").clicked() {
+                self.resize = Some([doc.image.width, doc.image.height]);
+            }
+        });
+        let rel = doc.rel.clone();
+        if ui
+            .add_enabled(
+                self.docs[i].dirty(),
+                egui::Button::new("💾 Guardar (Ctrl+S)"),
+            )
+            .clicked()
+        {
+            status.report(self.save(root, &rel));
+        }
+    }
+
+    fn dialogs(&mut self, ctx: &egui::Context, root: &Path, status: &mut Status) {
+        if let Some(new) = &mut self.new_image {
+            let (mut create, mut close) = (false, false);
+            let modal = egui::Modal::new(Id::unique("nueva_imagen")).show(ctx, |ui| {
+                ui.heading("Nueva imagen");
+                ui.horizontal(|ui| {
+                    ui.label("Nombre:");
+                    ui.text_edit_singleline(&mut new.name).request_focus();
+                    ui.label(".png");
+                });
+                ui.horizontal(|ui| {
+                    ui.label("Tamaño:");
+                    ui.add(egui::DragValue::new(&mut new.width).range(1..=1024));
+                    ui.label("×");
+                    ui.add(egui::DragValue::new(&mut new.height).range(1..=1024));
+                    ui.label("px");
+                });
+                ui.horizontal(|ui| {
+                    for (w, h) in [(8, 8), (16, 16), (32, 32), (64, 16), (128, 16)] {
+                        if ui.small_button(format!("{w}×{h}")).clicked() {
+                            new.width = w;
+                            new.height = h;
+                        }
+                    }
+                });
+                ui.label(
+                    RichText::new(
+                        "Para una animación, pon los cuadros en fila: 4 cuadros de 16×16 → 64×16.",
+                    )
+                    .small()
+                    .color(theme::DIM),
+                );
+                ui.horizontal(|ui| {
+                    create = ui.button("Crear").clicked()
+                        || ui.input(|i| i.key_pressed(egui::Key::Enter));
+                    close = ui.button("Cancelar").clicked();
+                });
+            });
+            if create {
+                let new = self.new_image.take().expect("diálogo abierto");
+                match self.create_image(root, &new) {
+                    Ok(msg) => status.ok(msg),
+                    Err(e) => {
+                        status.error(e);
+                        self.new_image = Some(new);
+                    }
+                }
+            } else if close || modal.should_close() {
+                self.new_image = None;
+            }
+        }
+
+        if let Some(size) = &mut self.resize {
+            let (mut apply, mut close) = (false, false);
+            let modal = egui::Modal::new(Id::unique("tamano_imagen")).show(ctx, |ui| {
+                ui.heading("Tamaño de la imagen");
+                ui.horizontal(|ui| {
+                    ui.add(egui::DragValue::new(&mut size[0]).range(1..=1024));
+                    ui.label("×");
+                    ui.add(egui::DragValue::new(&mut size[1]).range(1..=1024));
+                    ui.label("px");
+                });
+                ui.label(
+                    RichText::new(
+                        "El dibujo queda arriba a la izquierda; lo que sobre se recorta.",
+                    )
+                    .small()
+                    .color(theme::DIM),
+                );
+                ui.horizontal(|ui| {
+                    apply = ui.button("Aplicar").clicked();
+                    close = ui.button("Cancelar").clicked();
+                });
+            });
+            if apply {
+                let [w, h] = *size;
+                if let Some(doc) = self
+                    .current
+                    .as_ref()
+                    .and_then(|rel| self.docs.iter_mut().find(|d| &d.rel == rel))
+                {
+                    let before = doc.image.clone();
+                    doc.image = doc.image.resized(w, h);
+                    doc.history.record(before, &doc.image);
+                    doc.changed = true;
+                }
+                self.resize = None;
+            } else if close || modal.should_close() {
+                self.resize = None;
+            }
+        }
+    }
+}
+
+/// Muestra un color (con fondo de ajedrez si es transparente).
+fn swatch(ui: &egui::Ui, rect: Rect, color: Rgba, selected: bool) {
+    let painter = ui.painter();
+    if color[3] < 255 {
+        let half = rect.width() / 2.0;
+        painter.rect_filled(rect, 3.0, Color32::from_gray(0x55));
+        painter.rect_filled(
+            Rect::from_min_size(rect.min, vec2(half, half)),
+            0.0,
+            Color32::from_gray(0x99),
+        );
+        painter.rect_filled(
+            Rect::from_min_size(rect.min + vec2(half, half), vec2(half, half)),
+            0.0,
+            Color32::from_gray(0x99),
+        );
+    }
+    painter.rect_filled(rect, 3.0, color32(color));
+    let stroke = if selected {
+        Stroke::new(2.0, Color32::WHITE)
+    } else {
+        Stroke::new(1.0, Color32::from_gray(0x10))
+    };
+    painter.rect_stroke(rect, 3.0, stroke, egui::StrokeKind::Inside);
+}
+
+fn palette_grid(ui: &mut egui::Ui, colors: &[Rgba], current: Rgba, id: &str) -> Option<Rgba> {
+    let mut picked = None;
+    let size = 24.0;
+    egui::Grid::new(id)
+        .spacing(vec2(3.0, 3.0))
+        .min_col_width(size)
+        .show(ui, |ui| {
+            for (i, &c) in colors.iter().enumerate() {
+                let (rect, response) = ui.allocate_exact_size(vec2(size, size), Sense::click());
+                swatch(ui, rect, c, c == current);
+                let response = response.on_hover_text(if c[3] == 0 {
+                    "transparente".to_owned()
+                } else {
+                    project::to_hex(c)
+                });
+                if response.clicked() {
+                    picked = Some(c);
+                }
+                if (i + 1) % 8 == 0 {
+                    ui.end_row();
+                }
+            }
+        });
+    picked
+}
+
+fn upload(ctx: &egui::Context, doc: &mut SpriteDoc) {
+    if !doc.changed && doc.texture.is_some() {
+        return;
+    }
+    let size = [doc.image.width as usize, doc.image.height as usize];
+    let img = ColorImage::from_rgba_unmultiplied(size, &doc.image.as_bytes());
+    match &mut doc.texture {
+        Some(t) => t.set(img, TextureOptions::NEAREST),
+        None => {
+            doc.texture =
+                Some(ctx.load_texture(format!("sprite:{}", doc.rel), img, TextureOptions::NEAREST));
+        }
+    }
+    doc.changed = false;
+}
+
+/// El lienzo. Devuelve el color tomado con el cuentagotas o el clic derecho.
+fn canvas(
+    ui: &mut egui::Ui,
+    doc: &mut SpriteDoc,
+    tool: Tool,
+    color: Rgba,
+    show_grid: bool,
+    checker: Option<&TextureHandle>,
+) -> Option<Rgba> {
+    let (w, h) = (doc.image.width as f32, doc.image.height as f32);
+    let avail = ui.available_size();
+    let zoom = *doc.zoom.get_or_insert_with(|| {
+        ((avail.x - 40.0) / w)
+            .min((avail.y - 40.0) / h)
+            .floor()
+            .clamp(1.0, 32.0)
+    });
+    // Ctrl + rueda: zoom.
+    let zoom_delta = ui.input(|i| i.zoom_delta());
+    if zoom_delta != 1.0 && ui.rect_contains_pointer(ui.max_rect()) {
+        let z = (zoom * zoom_delta).clamp(1.0, 48.0);
+        doc.zoom = Some(z.round().max(1.0));
+    }
+    let zoom = doc.zoom.unwrap_or(zoom);
+    upload(ui.ctx(), doc);
+    let size = vec2(w * zoom, h * zoom);
+    let mut picked = None;
+
+    ScrollArea::both()
+        .id_salt(("lienzo", doc.rel.as_str()))
+        .auto_shrink([false, false])
+        .show(ui, |ui| {
+            let area = size.max(ui.available_size());
+            let (outer, response) = ui.allocate_exact_size(area, Sense::click_and_drag());
+            let rect = Rect::from_center_size(outer.center(), size);
+            let painter = ui.painter_at(outer);
+
+            if let Some(checker) = checker {
+                let uv = Rect::from_min_max(Pos2::ZERO, pos2(size.x / 16.0, size.y / 16.0));
+                painter.image(checker.id(), rect, uv, Color32::WHITE);
+            }
+            if let Some(tex) = &doc.texture {
+                let uv = Rect::from_min_max(Pos2::ZERO, pos2(1.0, 1.0));
+                painter.image(tex.id(), rect, uv, Color32::WHITE);
+            }
+            // Cuadrícula de píxeles y de cuadros.
+            if show_grid && zoom >= 6.0 {
+                let faint = Stroke::new(1.0, Color32::from_white_alpha(14));
+                for x in 1..doc.image.width {
+                    let px = rect.left() + x as f32 * zoom;
+                    painter.vline(px, rect.y_range(), faint);
+                }
+                for y in 1..doc.image.height {
+                    let py = rect.top() + y as f32 * zoom;
+                    painter.hline(rect.x_range(), py, faint);
+                }
+            }
+            if let Some([fw, fh]) = doc.frame.filter(|f| f[0] > 0 && f[1] > 0) {
+                let strong = Stroke::new(1.5, theme::ACCENT.gamma_multiply(0.7));
+                for x in (fw..doc.image.width).step_by(fw as usize) {
+                    painter.vline(rect.left() + x as f32 * zoom, rect.y_range(), strong);
+                }
+                for y in (fh..doc.image.height).step_by(fh as usize) {
+                    painter.hline(rect.x_range(), rect.top() + y as f32 * zoom, strong);
+                }
+            }
+            painter.rect_stroke(
+                rect,
+                0.0,
+                Stroke::new(1.0, Color32::from_gray(0x50)),
+                egui::StrokeKind::Outside,
+            );
+
+            let to_pixel = |p: Pos2| {
+                (
+                    ((p.x - rect.left()) / zoom).floor() as i32,
+                    ((p.y - rect.top()) / zoom).floor() as i32,
+                )
+            };
+            if let Some(hover) = response.hover_pos() {
+                let (x, y) = to_pixel(hover);
+                if let Some(c) = doc.image.get(x, y) {
+                    let cell = Rect::from_min_size(
+                        pos2(rect.left() + x as f32 * zoom, rect.top() + y as f32 * zoom),
+                        vec2(zoom, zoom),
+                    );
+                    painter.rect_stroke(
+                        cell,
+                        0.0,
+                        Stroke::new(1.5, Color32::WHITE),
+                        egui::StrokeKind::Outside,
+                    );
+                    let alpha = if c[3] == 0 {
+                        "transparente".to_owned()
+                    } else {
+                        project::to_hex(c)
+                    };
+                    response
+                        .clone()
+                        .on_hover_text_at_pointer(format!("({x}, {y}) {alpha}"));
+                }
+            }
+
+            let (primary, secondary) =
+                ui.input(|i| (i.pointer.primary_down(), i.pointer.secondary_down()));
+            let pointer = response.interact_pointer_pos();
+            // Clic derecho: tomar el color.
+            if secondary
+                && let Some(p) = pointer
+                && let Some(c) = doc.image.get(to_pixel(p).0, to_pixel(p).1)
+            {
+                picked = Some(c);
+            }
+            let pressed_here = response.is_pointer_button_down_on() && primary;
+            match (pressed_here, pointer) {
+                (true, Some(p)) => {
+                    let p = to_pixel(p);
+                    if tool == Tool::Picker {
+                        if let Some(c) = doc.image.get(p.0, p.1) {
+                            picked = Some(c);
+                        }
+                    } else {
+                        apply(doc, tool, color, p);
+                    }
+                }
+                _ => finish_stroke(doc),
+            }
+            // Un clic muy rápido (pulsar y soltar en el mismo cuadro).
+            if response.clicked()
+                && doc.stroke.is_none()
+                && let Some(p) = response.interact_pointer_pos().or(response.hover_pos())
+            {
+                let p = to_pixel(p);
+                if tool == Tool::Picker {
+                    picked = doc.image.get(p.0, p.1).or(picked);
+                } else {
+                    apply(doc, tool, color, p);
+                    finish_stroke(doc);
+                }
+            }
+        });
+    picked
+}
+
+/// Aplica la herramienta en el píxel `p` (empezando el trazo si hace falta).
+fn apply(doc: &mut SpriteDoc, tool: Tool, color: Rgba, p: (i32, i32)) {
+    let stroke = doc.stroke.get_or_insert_with(|| Stroke2 {
+        before: doc.image.clone(),
+        start: p,
+        last: p,
+    });
+    let first = stroke.start == p && stroke.last == p && doc.image == stroke.before;
+    match tool {
+        Tool::Pencil | Tool::Eraser => {
+            let c = if tool == Tool::Eraser {
+                TRANSPARENT
+            } else {
+                color
+            };
+            doc.image.line(stroke.last, p, c);
+        }
+        Tool::Fill => {
+            if first {
+                doc.image.fill(p.0, p.1, color);
+            }
+        }
+        Tool::Line | Tool::Rect | Tool::FilledRect => {
+            doc.image = stroke.before.clone();
+            match tool {
+                Tool::Line => doc.image.line(stroke.start, p, color),
+                Tool::Rect => doc.image.rect(stroke.start, p, color, false),
+                _ => doc.image.rect(stroke.start, p, color, true),
+            }
+        }
+        Tool::Picker => {}
+    }
+    stroke.last = p;
+    doc.changed = true;
+}
+
+fn finish_stroke(doc: &mut SpriteDoc) {
+    if let Some(stroke) = doc.stroke.take() {
+        doc.history.record(stroke.before, &doc.image);
+    }
+}
+
+/// Vista previa a tamaño real (×2) con la animación de los cuadros.
+fn preview(ui: &mut egui::Ui, doc: &mut SpriteDoc, fps: f32, checker: Option<&TextureHandle>) {
+    let Some(tex) = &doc.texture else {
+        return;
+    };
+    let frames = doc.frames();
+    let index = if frames.len() > 1 {
+        ui.ctx()
+            .request_repaint_after(std::time::Duration::from_secs_f32(1.0 / fps));
+        (ui.input(|i| i.time) * fps as f64) as usize % frames.len()
+    } else {
+        0
+    };
+    let uv = frames[index];
+    let px = vec2(
+        uv.width() * doc.image.width as f32,
+        uv.height() * doc.image.height as f32,
+    );
+    let scale = (96.0 / px.x.max(px.y)).floor().clamp(1.0, 8.0);
+    ui.label(
+        RichText::new(if frames.len() > 1 {
+            format!("Vista previa · cuadro {} de {}", index + 1, frames.len())
+        } else {
+            "Vista previa".to_owned()
+        })
+        .small()
+        .color(theme::DIM),
+    );
+    let (rect, _) = ui.allocate_exact_size(px * scale, Sense::hover());
+    if let Some(checker) = checker {
+        let cuv = Rect::from_min_max(Pos2::ZERO, pos2(rect.width() / 16.0, rect.height() / 16.0));
+        ui.painter().image(checker.id(), rect, cuv, Color32::WHITE);
+    }
+    ui.painter().image(tex.id(), rect, uv, Color32::WHITE);
+}

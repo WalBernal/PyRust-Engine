@@ -1,0 +1,10 @@
+{
+  "nombre": "jugador",
+  "componentes": {
+    "sprite": { "imagen": "imagenes/jugador.png", "capa": 5 },
+    "colisionador": { "forma": "caja", "tamano": [12, 12], "desplazamiento": [0, -2] },
+    "personaje": { "gravedad": 0 },
+    "etiquetas": ["jugador"],
+    "script": { "clase": "jugador.Jugador", "velocidad": 90 }
+  }
+}

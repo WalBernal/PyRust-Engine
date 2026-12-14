@@ -8,6 +8,7 @@
 //! cargo run -p generar_assets                          # los dos ejemplos
 //! cargo run -p generar_assets -- plataformas [carpeta] # solo examples/plataformas/assets
 //! cargo run -p generar_assets -- mazmorra [carpeta]    # solo examples/mazmorra
+//! cargo run -p generar_assets -- plantilla [carpeta]   # imágenes de `motor new`
 //! ```
 
 use std::f32::consts::{PI, TAU};
@@ -16,21 +17,28 @@ use std::io;
 use std::path::{Path, PathBuf};
 
 mod mazmorra;
+mod plantilla;
 
 fn main() -> io::Result<()> {
     let examples = PathBuf::from(concat!(env!("CARGO_MANIFEST_DIR"), "/../../examples"));
+    let template = PathBuf::from(concat!(
+        env!("CARGO_MANIFEST_DIR"),
+        "/../../crates/motor_cli/plantilla/imagenes"
+    ));
     let mut args = std::env::args().skip(1);
     let which = args.next().unwrap_or_else(|| "todo".to_owned());
     let dir = args.next().map(PathBuf::from);
     match which.as_str() {
         "plataformas" => plataformas(&dir.unwrap_or_else(|| examples.join("plataformas/assets"))),
         "mazmorra" => generar_mazmorra(&dir.unwrap_or_else(|| examples.join("mazmorra"))),
+        "plantilla" => plantilla::generar(&dir.unwrap_or(template)),
         "todo" => {
             plataformas(&examples.join("plataformas/assets"))?;
-            generar_mazmorra(&examples.join("mazmorra"))
+            generar_mazmorra(&examples.join("mazmorra"))?;
+            plantilla::generar(&template)
         }
         other => Err(io::Error::other(format!(
-            "ejemplo desconocido '{other}' (usa plataformas, mazmorra o todo)"
+            "ejemplo desconocido '{other}' (usa plataformas, mazmorra, plantilla o todo)"
         ))),
     }
 }

@@ -147,6 +147,8 @@ Cruzar la frontera Python↔Rust cuesta (~cientos de ns por llamada). Por eso:
 
 ## 7. Editor
 
+> **Cambio de rumbo (Etapa 4):** el editor es un **IDE propio** donde se programa, se dibujan los sprites y se montan las escenas, sin depender de VS Code o Antigravity. La v1 (prototipo) ya existe (`motor ide`, ver Etapa 4). La lista siguiente es la meta a largo plazo.
+
 Ventana única con paneles acoplables (egui_dock):
 
 - **Viewport** con gizmos (mover/rotar/escalar), grid y cámara libre.
@@ -209,11 +211,26 @@ Estimaciones para **una persona a tiempo parcial (~10–15 h/semana)**. Con apoy
 - **Hito:** un alumno (o tú, fingiendo serlo) hace un juego top-down **solo en Python**.
 - **Resultado:** `examples/mazmorra`, con 2 niveles, disparos, enemigos que persiguen, gemas, puertas, pociones, marcador y música, escrito solo en Python (4 scripts y archivos JSON). Python se incrusta en el ejecutable `motor` (crate `motor_cli`), que crea proyectos desde una plantilla (`motor new`) y los ejecuta (`motor run`). La API de Python usa nombres en inglés (`Input`, `Scene`, `Draw`, `Camera`, `Audio`, `Time`, `Game`, `Vec2`, `Entity`), y los mensajes y documentación van en español. Al guardar un `.py`, los objetos existentes cambian de clase y **conservan su estado**. Un error pausa el juego y muestra el archivo, la línea y una pista. El stub `.pyi` se escribe en `typings/` en cada `motor run` y una prueba comprueba que coincide con el módulo. Las pruebas del puente usan un modo sin ventana (`Headless`) que también servirá al futuro `run_game` del servidor MCP. **Pendiente:** el modo «aula» (límites de tiempo por script y módulos permitidos) y las consultas por lotes (§6.3), que se harán cuando un caso real los necesite.
 
-### Etapa 4 — Editor v1 (2–3 meses)
+### Etapa 4 — Editor/IDE v1 (2–3 meses) 🟡 prototipo listo
+- Crear un IDE para la codificación, creación de sprites muy simples (pixel x pixel) y montar una escena con tileset / drag and drop.
 - egui + viewport, jerarquía, inspector por reflexión, navegador de assets.
 - Play/Pause/Step con restauración de escena, deshacer/rehacer por comandos.
-- Integración "abrir en VS Code/Antigravity" (Mi idea era crear un IDE básico para trabajar con el motor).
+- (opcional)Integración "abrir en VS Code/Antigravity".
 - **Hito:** construir un nivel completo sin tocar archivos a mano.
+- **Resultado (prototipo):** `motor ide [carpeta]` abre un **IDE propio** (crate `motor_ide`, egui/eframe con OpenGL para no duplicar wgpu), en la línea de las «consolas de fantasía»: todo en una ventana, pero con resoluciones libres. Si la carpeta no existe, crea el proyecto desde la plantilla. Tiene tres pestañas:
+  - **Código:** editor de Python con resaltado, números de línea, sangría automática y «Nuevo script» con la clase lista.
+  - **Sprites:** editor píxel a píxel con lápiz, goma, relleno, cuentagotas, línea y rectángulos; paleta propia de 32 colores, zoom, cuadrícula de hoja de sprites, vista previa animada y deshacer/rehacer.
+  - **Mapas:** pinta el tilemap de una escena con pincel, relleno y goma, y edita la leyenda (letra → tile, sólido, prefab). Los prefabs se ven en el mapa con su sprite. También crea escenas, cambia su tamaño y conserva lo que no edita del JSON.
+
+  **▶ Ejecutar** (F5) guarda todo y lanza `motor run` como proceso aparte. Su salida va a la consola del IDE. Al guardar con el juego abierto, se recarga en caliente. Un error de Python marca la línea en el editor, y un clic en la consola salta a ella. La plantilla de `motor new` pasó a usar un tilemap con imágenes, para que se pueda editar en el IDE desde el primer momento.
+  
+  **Pendiente para la v2:**
+  - Juego dentro de la ventana del IDE, con Pausa/Paso.
+  - Mover entidades sueltas con el ratón e inspector de componentes y prefabs, para cumplir del todo el hito «sin tocar archivos».
+  - Autocompletado en el editor de código.
+  - Editor de sonidos.
+  - Importar Tiled/LDtk.
+  - Varias capas de tiles.
 
 ### Etapa 5 — IA y herramientas (1 mes)
 - Servidor MCP, `llms.txt`, plantillas con `AGENTS.md`/`CLAUDE.md`.

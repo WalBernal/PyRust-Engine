@@ -1,0 +1,278 @@
+//! Ejecuta el juego (`motor run`) en otro proceso y recoge lo que escribe.
+//!
+//! El juego abre su propia ventana. Mientras corre, guardar en el IDE aplica
+//! los cambios al momento gracias a la recarga en caliente del motor.
+
+use std::io::{BufRead, BufReader, Read};
+use std::path::{Path, PathBuf};
+use std::process::{Child, Command, Stdio};
+use std::sync::{Arc, Mutex};
+
+/// Tipo de línea de la consola (decide su color).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum LineKind {
+    /// Salida del juego (`print`).
+    Output,
+    /// Mensaje informativo del motor.
+    Info,
+    /// Aviso.
+    Warning,
+    /// Error (y las líneas que lo explican).
+    Error,
+    /// Mensaje del propio IDE.
+    System,
+}
+
+/// Una línea de la consola.
+#[derive(Debug, Clone, PartialEq)]
+pub struct ConsoleLine {
+    /// Texto (sin la fecha del log).
+    pub text: String,
+    /// Tipo.
+    pub kind: LineKind,
+    /// Archivo y línea a los que apunta (`scripts/heroe.py, línea 12`).
+    pub location: Option<(String, usize)>,
+}
+
+#[derive(Default)]
+struct Shared {
+    lines: Vec<ConsoleLine>,
+    /// La última línea fue un error: las siguientes con sangría también lo son.
+    in_error: bool,
+}
+
+/// El juego en marcha (o detenido) y su consola.
+pub struct GameRunner {
+    exe: PathBuf,
+    child: Option<Child>,
+    shared: Arc<Mutex<Shared>>,
+    repaint: Arc<dyn Fn() + Send + Sync>,
+}
+
+impl GameRunner {
+    /// `exe` es el ejecutable `motor`.
+    pub fn new(exe: PathBuf) -> Self {
+        Self {
+            exe,
+            child: None,
+            shared: Arc::default(),
+            repaint: Arc::new(|| {}),
+        }
+    }
+
+    /// Función que despierta la interfaz cuando llega una línea nueva.
+    pub fn set_repaint(&mut self, f: impl Fn() + Send + Sync + 'static) {
+        self.repaint = Arc::new(f);
+    }
+
+    /// ¿Está corriendo?
+    pub fn is_running(&mut self) -> bool {
+        self.poll();
+        self.child.is_some()
+    }
+
+    /// Arranca el juego del proyecto (y detiene el anterior si lo había).
+    pub fn start(&mut self, root: &Path, scene: Option<&str>) -> Result<(), String> {
+        self.stop();
+        let mut cmd = Command::new(&self.exe);
+        cmd.arg("run").arg(root);
+        if let Some(scene) = scene {
+            cmd.arg("--escena").arg(scene);
+        }
+        cmd.stdout(Stdio::piped())
+            .stderr(Stdio::piped())
+            .stdin(Stdio::null())
+            // Las capturas automáticas son del IDE, no del juego.
+            .env_remove("MOTOR_SCREENSHOT")
+            .env_remove("MOTOR_SCREENSHOT_FRAME");
+        #[cfg(windows)]
+        {
+            use std::os::windows::process::CommandExt;
+            const CREATE_NO_WINDOW: u32 = 0x0800_0000;
+            cmd.creation_flags(CREATE_NO_WINDOW);
+        }
+        let mut child = cmd
+            .spawn()
+            .map_err(|e| format!("no se pudo ejecutar {}: {e}", self.exe.display()))?;
+        let what = scene.map_or_else(|| "el juego".to_owned(), |s| format!("la escena {s}"));
+        self.system(format!("▶ Ejecutando {what}…"));
+        if let Some(out) = child.stdout.take() {
+            spawn_reader(out, self.shared.clone(), self.repaint.clone());
+        }
+        if let Some(err) = child.stderr.take() {
+            spawn_reader(err, self.shared.clone(), self.repaint.clone());
+        }
+        self.child = Some(child);
+        Ok(())
+    }
+
+    /// Cierra el juego.
+    pub fn stop(&mut self) {
+        if let Some(mut child) = self.child.take() {
+            let _ = child.kill();
+            let _ = child.wait();
+            self.system("⏹ Juego detenido".to_owned());
+        }
+    }
+
+    /// Comprueba si el juego terminó solo.
+    pub fn poll(&mut self) {
+        if let Some(child) = &mut self.child
+            && let Ok(Some(status)) = child.try_wait()
+        {
+            self.child = None;
+            let msg = if status.success() {
+                "■ El juego se cerró".to_owned()
+            } else {
+                format!("■ El juego terminó con un error ({status})")
+            };
+            self.system(msg);
+        }
+    }
+
+    /// Añade un mensaje del IDE a la consola.
+    pub fn system(&self, text: String) {
+        let mut s = self.shared.lock().unwrap_or_else(|e| e.into_inner());
+        s.in_error = false;
+        s.lines.push(ConsoleLine {
+            text,
+            kind: LineKind::System,
+            location: None,
+        });
+    }
+
+    /// Copia de las líneas de la consola.
+    pub fn lines(&self) -> Vec<ConsoleLine> {
+        self.shared
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .lines
+            .clone()
+    }
+
+    /// Número de líneas (para saber si llegó algo nuevo).
+    pub fn line_count(&self) -> usize {
+        self.shared.lock().map_or(0, |s| s.lines.len())
+    }
+
+    /// Vacía la consola.
+    pub fn clear(&self) {
+        let mut s = self.shared.lock().unwrap_or_else(|e| e.into_inner());
+        s.lines.clear();
+        s.in_error = false;
+    }
+}
+
+impl Drop for GameRunner {
+    fn drop(&mut self) {
+        if let Some(mut child) = self.child.take() {
+            let _ = child.kill();
+        }
+    }
+}
+
+fn spawn_reader(
+    stream: impl Read + Send + 'static,
+    shared: Arc<Mutex<Shared>>,
+    repaint: Arc<dyn Fn() + Send + Sync>,
+) {
+    std::thread::spawn(move || {
+        let mut reader = BufReader::new(stream);
+        let mut buf = Vec::new();
+        while reader.read_until(b'\n', &mut buf).is_ok_and(|n| n > 0) {
+            let raw = String::from_utf8_lossy(&buf);
+            let raw = raw.trim_end_matches(['\r', '\n']);
+            {
+                let mut s = shared.lock().unwrap_or_else(|e| e.into_inner());
+                let line = parse_line(raw, s.in_error);
+                s.in_error = line.kind == LineKind::Error;
+                const MAX_LINES: usize = 5000;
+                if s.lines.len() >= MAX_LINES {
+                    s.lines.drain(..1000);
+                }
+                s.lines.push(line);
+            }
+            repaint();
+            buf.clear();
+        }
+    });
+}
+
+/// Interpreta una línea del juego: tipo (por la etiqueta del log) y ubicación.
+pub fn parse_line(raw: &str, after_error: bool) -> ConsoleLine {
+    // Formato de env_logger: "[2026-12-13T15:54:57Z ERROR modulo] mensaje"
+    let (kind, text) = if raw.starts_with('[')
+        && let Some(close) = raw.find(']')
+    {
+        let header = &raw[1..close];
+        let message = raw[close + 1..].trim_start().to_owned();
+        let kind = if header.contains(" ERROR") {
+            LineKind::Error
+        } else if header.contains(" WARN") {
+            LineKind::Warning
+        } else {
+            LineKind::Info
+        };
+        (kind, message)
+    } else if after_error && (raw.starts_with(' ') || raw.is_empty()) {
+        (LineKind::Error, raw.to_owned())
+    } else {
+        (LineKind::Output, raw.to_owned())
+    };
+    let location = find_location(&text);
+    ConsoleLine {
+        text,
+        kind,
+        location,
+    }
+}
+
+/// Busca "ruta.py, línea N" en el texto.
+pub fn find_location(text: &str) -> Option<(String, usize)> {
+    let marker = ".py, línea ";
+    let at = text.find(marker)?;
+    let start = text[..at]
+        .rfind(|c: char| c.is_whitespace() || c == '"' || c == '(')
+        .map_or(0, |i| i + 1);
+    let path = text[start..at + 3].replace('\\', "/");
+    let digits: String = text[at + marker.len()..]
+        .chars()
+        .take_while(char::is_ascii_digit)
+        .collect();
+    Some((path, digits.parse().ok()?))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn interpreta_las_lineas_del_juego() {
+        let l = parse_line(
+            "[2026-12-13T15:54:57.417Z ERROR motor_python::host] ",
+            false,
+        );
+        assert_eq!(l.kind, LineKind::Error);
+        let l = parse_line("    scripts/heroe.py, línea 51, en on_update:", true);
+        assert_eq!(l.kind, LineKind::Error);
+        assert_eq!(l.location, Some(("scripts/heroe.py".to_owned(), 51)));
+        let l = parse_line("PILOTO 37: a la gema", true);
+        assert_eq!(
+            l.kind,
+            LineKind::Output,
+            "sin sangría ya no es parte del error"
+        );
+        let l = parse_line(
+            "[2026-12-13T15:53:29Z INFO  motor_runtime::context] escena lista",
+            false,
+        );
+        assert_eq!((l.kind, l.text.as_str()), (LineKind::Info, "escena lista"));
+        let l = parse_line("[x WARN  m] cuidado", false);
+        assert_eq!(l.kind, LineKind::Warning);
+        assert_eq!(
+            find_location("File \"C:\\juego\\scripts\\a.py, línea 3"),
+            Some(("C:/juego/scripts/a.py".to_owned(), 3))
+        );
+        assert_eq!(find_location("nada que ver"), None);
+    }
+}

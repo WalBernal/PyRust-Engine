@@ -1,4 +1,4 @@
-from motor import Draw, Input, Key, Scene, Script
+from motor import Draw, Game, Input, Key, Scene, Script
 
 
 class Juego(Script):
@@ -15,7 +15,8 @@ class Juego(Script):
                   anchor="top_left", screen=True)
 
         if monedas == self.total:
-            Draw.text("¡Ganaste!  Pulsa R para jugar otra vez", (0, 0), size=20,
-                      color="amarillo", layer=10)
+            ancho, alto = Game.window_size
+            Draw.text("¡Ganaste!  Pulsa R para jugar otra vez", (ancho / 2, alto / 2),
+                      size=36, color="amarillo", screen=True)
             if Input.key_pressed(Key.R):
                 Scene.reload()

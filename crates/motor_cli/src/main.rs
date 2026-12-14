@@ -1,7 +1,8 @@
-//! `motor`: crea y ejecuta juegos escritos en Python.
+//! `motor`: crea, edita y ejecuta juegos escritos en Python.
 //!
 //! ```text
 //! motor new mi_juego        crea un proyecto nuevo desde la plantilla
+//! motor ide [carpeta]       abre el IDE (código, sprites y mapas)
 //! motor run [carpeta]       ejecuta un proyecto (con recarga en caliente)
 //! motor stubs [carpeta]     actualiza typings/motor.pyi (autocompletado)
 //! ```
@@ -9,52 +10,70 @@
 use std::path::{Path, PathBuf};
 use std::process::ExitCode;
 
+use motor_ide::{IdeOptions, run_ide};
 use motor_python::{PROJECT_FILE, Project, STUB, run_project};
 
 const HELP: &str = "\
-motor — crea y ejecuta juegos escritos en Python
+motor — crea, edita y ejecuta juegos escritos en Python
 
 Uso:
   motor new <carpeta>             crea un proyecto nuevo desde la plantilla
+  motor ide [carpeta] [archivo]   abre el IDE: código, sprites, mapas y ejecutar
+                                  (si la carpeta no existe, crea el proyecto)
   motor run [carpeta] [opciones]  ejecuta un proyecto (por defecto, la carpeta actual)
       --escena <ruta>             empieza en otra escena (\"escenas/nivel2.json\")
       --sin-recarga               no recargar al guardar archivos
   motor stubs [carpeta]           actualiza typings/motor.pyi (autocompletado de VS Code)
   motor --version                 muestra la versión
 
-Mientras el juego corre, guarda un script o una escena y el cambio se aplica al
-momento. Si un script falla, el juego se detiene y muestra el error. F5 reinicia
-la escena.";
+Mientras el juego corre, guarda un script, una imagen o una escena y el cambio
+se aplica al momento. Si un script falla, el juego se detiene y muestra el
+error. F5 reinicia la escena.";
 
 /// Archivos de la plantilla de `motor new`: (ruta, contenido).
-const TEMPLATE: &[(&str, &str)] = &[
-    ("proyecto.json", include_str!("../plantilla/proyecto.json")),
+const TEMPLATE: &[(&str, &[u8])] = &[
+    (
+        "proyecto.json",
+        include_bytes!("../plantilla/proyecto.json"),
+    ),
     (
         "escenas/principal.json",
-        include_str!("../plantilla/escenas/principal.json"),
+        include_bytes!("../plantilla/escenas/principal.json"),
+    ),
+    (
+        "prefabs/jugador.json",
+        include_bytes!("../plantilla/prefabs/jugador.json"),
     ),
     (
         "prefabs/moneda.json",
-        include_str!("../plantilla/prefabs/moneda.json"),
+        include_bytes!("../plantilla/prefabs/moneda.json"),
     ),
     (
-        "prefabs/pared.json",
-        include_str!("../plantilla/prefabs/pared.json"),
+        "imagenes/tiles.png",
+        include_bytes!("../plantilla/imagenes/tiles.png"),
+    ),
+    (
+        "imagenes/jugador.png",
+        include_bytes!("../plantilla/imagenes/jugador.png"),
+    ),
+    (
+        "imagenes/moneda.png",
+        include_bytes!("../plantilla/imagenes/moneda.png"),
     ),
     (
         "scripts/jugador.py",
-        include_str!("../plantilla/scripts/jugador.py"),
+        include_bytes!("../plantilla/scripts/jugador.py"),
     ),
     (
         "scripts/juego.py",
-        include_str!("../plantilla/scripts/juego.py"),
+        include_bytes!("../plantilla/scripts/juego.py"),
     ),
     (
         ".vscode/settings.json",
-        include_str!("../plantilla/vscode_settings.json"),
+        include_bytes!("../plantilla/vscode_settings.json"),
     ),
-    ("LEEME.md", include_str!("../plantilla/LEEME.md")),
-    ("typings/motor.pyi", STUB),
+    ("LEEME.md", include_bytes!("../plantilla/LEEME.md")),
+    ("typings/motor.pyi", STUB.as_bytes()),
 ];
 
 fn main() -> ExitCode {
@@ -69,6 +88,7 @@ fn main() -> ExitCode {
             Ok(())
         }
         Some("new" | "nuevo") => cmd_new(&args[1..]),
+        Some("ide" | "editor" | "editar") => cmd_ide(&args[1..]),
         Some("run" | "ejecutar") => cmd_run(&args[1..]),
         Some("stubs") => cmd_stubs(&args[1..]),
         Some(other) => Err(format!(
@@ -89,8 +109,17 @@ fn cmd_new(args: &[String]) -> Result<(), String> {
         return Err("uso: motor new <carpeta>".to_owned());
     };
     let dir = PathBuf::from(dir);
+    create_project(&dir)?;
+    println!("Proyecto creado en {}.\n", dir.display());
+    println!("Para editarlo y jugarlo:\n  motor ide {}\n", dir.display());
+    println!("O, solo para jugarlo:\n  motor run {}", dir.display());
+    Ok(())
+}
+
+/// Crea un proyecto desde la plantilla en una carpeta nueva o vacía.
+fn create_project(dir: &Path) -> Result<(), String> {
     if dir.exists()
-        && std::fs::read_dir(&dir)
+        && std::fs::read_dir(dir)
             .map(|mut d| d.next().is_some())
             .unwrap_or(true)
     {
@@ -99,9 +128,12 @@ fn cmd_new(args: &[String]) -> Result<(), String> {
             dir.display()
         ));
     }
-    let title = dir
-        .file_name()
-        .map(|n| n.to_string_lossy().replace(['_', '-'], " "))
+    let title = std::path::absolute(dir)
+        .ok()
+        .and_then(|d| {
+            d.file_name()
+                .map(|n| n.to_string_lossy().replace(['_', '-'], " "))
+        })
         .unwrap_or_else(|| "Mi juego".to_owned());
     for (path, content) in TEMPLATE {
         let full = dir.join(path);
@@ -109,14 +141,46 @@ fn cmd_new(args: &[String]) -> Result<(), String> {
             std::fs::create_dir_all(parent)
                 .map_err(|e| format!("no se pudo crear {}: {e}", parent.display()))?;
         }
-        let content = content.replace("{{titulo}}", &title);
+        // Los archivos de texto llevan el título; las imágenes se copian tal cual.
+        let content: Vec<u8> = match std::str::from_utf8(content) {
+            Ok(text) if !path.ends_with(".png") => text.replace("{{titulo}}", &title).into_bytes(),
+            _ => content.to_vec(),
+        };
         std::fs::write(&full, content)
             .map_err(|e| format!("no se pudo escribir {}: {e}", full.display()))?;
     }
-    println!("Proyecto creado en {}.\n", dir.display());
-    println!("Para jugarlo:\n  cd {}\n  motor run\n", dir.display());
-    println!("Abre la carpeta con VS Code y edita scripts/jugador.py con el juego en marcha.");
     Ok(())
+}
+
+fn cmd_ide(args: &[String]) -> Result<(), String> {
+    let dir = args
+        .first()
+        .map_or_else(|| PathBuf::from("."), PathBuf::from);
+    let open = args.get(1).cloned();
+    if args.len() > 2 {
+        return Err("uso: motor ide [carpeta] [archivo]".to_owned());
+    }
+    if !dir.join(PROJECT_FILE).is_file() {
+        let empty = !dir.exists()
+            || std::fs::read_dir(&dir)
+                .map(|mut d| d.next().is_none())
+                .unwrap_or(false);
+        if !empty {
+            return Err(format!(
+                "{} no es un proyecto (falta {PROJECT_FILE}). Usa una carpeta nueva para crear uno",
+                dir.display()
+            ));
+        }
+        create_project(&dir)?;
+        println!("Proyecto nuevo creado en {}", dir.display());
+    }
+    refresh_stub(&dir);
+    let motor_exe = std::env::current_exe().map_err(|e| e.to_string())?;
+    run_ide(IdeOptions {
+        project: dir,
+        open,
+        motor_exe,
+    })
 }
 
 fn cmd_run(args: &[String]) -> Result<(), String> {

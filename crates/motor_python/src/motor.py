@@ -298,7 +298,7 @@ _HINTS = {
     "NameError": "ese nombre no existe. ¿Está bien escrito (mayúsculas incluidas)? "
     "¿Falta importarlo (from motor import ...) o crearlo antes de usarlo?",
     "AttributeError": "ese objeto no tiene ese atributo o método. Revisa cómo se escribe: "
-    "en VS Code, el autocompletado muestra los que hay.",
+    "la lista de lo que existe está en typings/motor.pyi.",
     "TypeError": "un valor no es del tipo esperado (por ejemplo, sumar un número y un texto) "
     "o sobran/faltan argumentos al llamar a una función.",
     "SyntaxError": "Python no entiende esa línea: revisa paréntesis, comillas y los dos "

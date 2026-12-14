@@ -1,7 +1,8 @@
 {
   "componentes": {
-    "sprite": { "forma": "circulo", "tamano": [12, 12], "color": "#ffd54f" },
-    "colisionador": { "forma": "circulo", "radio": 6, "sensor": true },
+    "sprite": { "imagen": "imagenes/moneda.png", "cuadro": [12, 12], "capa": 3 },
+    "animador": { "animaciones": { "girar": { "desde": 0, "cuadros": 4, "fps": 8 } } },
+    "colisionador": { "forma": "circulo", "radio": 5, "sensor": true },
     "etiquetas": ["moneda"]
   }
 }
