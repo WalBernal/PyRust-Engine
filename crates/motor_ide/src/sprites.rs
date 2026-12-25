@@ -32,10 +32,12 @@ pub enum Tool {
     Rect,
     /// Rectángulo relleno.
     FilledRect,
+    /// Elipse / círculo.
+    Ellipse,
 }
 
 impl Tool {
-    const ALL: [Tool; 7] = [
+    const ALL: [Tool; 8] = [
         Tool::Pencil,
         Tool::Eraser,
         Tool::Fill,
@@ -43,6 +45,7 @@ impl Tool {
         Tool::Line,
         Tool::Rect,
         Tool::FilledRect,
+        Tool::Ellipse,
     ];
 
     fn label(self) -> &'static str {
@@ -54,6 +57,7 @@ impl Tool {
             Tool::Line => "Línea (L)",
             Tool::Rect => "Rectángulo (R)",
             Tool::FilledRect => "Caja rellena (Mayús+R)",
+            Tool::Ellipse => "Elipse / Círculo (O)",
         }
     }
 
@@ -66,6 +70,7 @@ impl Tool {
             Tool::Line => Icon::Line,
             Tool::Rect => Icon::Rect,
             Tool::FilledRect => Icon::RectFilled,
+            Tool::Ellipse => Icon::Circle,
         }
     }
 }
@@ -126,11 +131,17 @@ pub struct SpriteTab {
     current: Option<String>,
     tool: Tool,
     color: Rgba,
+    brush_size: i32,
+    mirror_x: bool,
+    mirror_y: bool,
+    onion_skin: bool,
     show_grid: bool,
     fps: f32,
     new_image: Option<NewImage>,
     resize: Option<[u32; 2]>,
     checker: Option<TextureHandle>,
+    /// Solicitud de crear un prefab nuevo a partir de esta imagen (la recoge `app.rs`).
+    pub create_prefab_request: Option<(String, Option<[u32; 2]>)>,
 }
 
 impl Default for SpriteTab {
@@ -141,11 +152,16 @@ impl Default for SpriteTab {
             current: None,
             tool: Tool::Pencil,
             color: [r, g, b, 255],
+            brush_size: 1,
+            mirror_x: false,
+            mirror_y: false,
+            onion_skin: false,
             show_grid: true,
             fps: 8.0,
             new_image: None,
             resize: None,
             checker: None,
+            create_prefab_request: None,
         }
     }
 }
@@ -350,16 +366,86 @@ impl SpriteTab {
                 if doc.dirty() {
                     ui.label(RichText::new("● sin guardar").color(theme::warning()));
                 }
+                ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                    if icons::button(
+                        ui,
+                        Icon::Prefab,
+                        "Crear prefab",
+                        ButtonStyle::Primary(theme::accent()),
+                    )
+                    .on_hover_text(
+                        "Crea un prefab listo con este sprite para arrastrarlo directamente al mapa",
+                    )
+                    .clicked()
+                    {
+                        self.create_prefab_request = Some((doc.rel.clone(), doc.frame));
+                    }
+                });
             });
+            // Tira visual de fotogramas cuando la imagen es una hoja de animación.
+            if let Some([fw, fh]) = doc.frame.filter(|f| f[0] > 0 && f[1] > 0) {
+                let count = (doc.image.width / fw).max(1) as usize;
+                egui::Frame::new()
+                    .fill(theme::surface())
+                    .corner_radius(6.0)
+                    .inner_margin(egui::Margin::symmetric(8, 4))
+                    .show(ui, |ui| {
+                        ui.horizontal(|ui| {
+                            ui.label(
+                                RichText::new(format!("Animación: {count} cuadro(s) de {fw}×{fh}"))
+                                    .small()
+                                    .strong(),
+                            );
+                            if ui
+                                .small_button("+ Nuevo cuadro")
+                                .on_hover_text("Añade un cuadro vacío a la derecha")
+                                .clicked()
+                            {
+                                let before = doc.image.clone();
+                                doc.image = doc.image.append_frame(fw, None);
+                                doc.history.record(before, &doc.image);
+                                doc.changed = true;
+                            }
+                            if ui
+                                .small_button("Duplicar último")
+                                .on_hover_text("Copia el último cuadro para animar el siguiente")
+                                .clicked()
+                            {
+                                let before = doc.image.clone();
+                                doc.image =
+                                    doc.image.append_frame(fw, Some(count.saturating_sub(1)));
+                                doc.history.record(before, &doc.image);
+                                doc.changed = true;
+                            }
+                            if count > 1
+                                && ui
+                                    .small_button("Quitar último")
+                                    .on_hover_text("Elimina el último cuadro de la tira")
+                                    .clicked()
+                                && let Some(next) = doc.image.remove_frame(fw, count - 1)
+                            {
+                                let before = doc.image.clone();
+                                doc.image = next;
+                                doc.history.record(before, &doc.image);
+                                doc.changed = true;
+                            }
+                            ui.checkbox(&mut self.onion_skin, "Papel cebolla")
+                                .on_hover_text("Muestra el cuadro anterior semitransparente debajo");
+                        });
+                    });
+                ui.add_space(3.0);
+            }
             let checker = self.checker.clone();
-            let picked = canvas(
-                ui,
-                doc,
-                self.tool,
-                self.color,
-                self.show_grid,
-                checker.as_ref(),
-            );
+            let opts = CanvasOpts {
+                tool: self.tool,
+                color: self.color,
+                brush_size: self.brush_size,
+                mirror_x: self.mirror_x,
+                mirror_y: self.mirror_y,
+                onion_skin: self.onion_skin,
+                show_grid: self.show_grid,
+            };
+            let picked = canvas(ui, doc, opts, checker.as_ref());
             if let Some(c) = picked {
                 self.color = c;
             }
@@ -389,6 +475,7 @@ impl SpriteTab {
                 (Key::G, Tool::Fill),
                 (Key::I, Tool::Picker),
                 (Key::L, Tool::Line),
+                (Key::O, Tool::Ellipse),
             ] {
                 if input.consume_key(Modifiers::NONE, key) {
                     self.tool = tool;
@@ -421,6 +508,42 @@ impl SpriteTab {
             }
         });
         ui.label(RichText::new(self.tool.label()).color(theme::accent()));
+        ui.horizontal(|ui| {
+            ui.label(RichText::new("Pincel:").small().color(theme::dim()));
+            for sz in [1, 2, 3, 4] {
+                ui.selectable_value(&mut self.brush_size, sz, format!("{sz}px"));
+            }
+        });
+        ui.horizontal(|ui| {
+            if icons::tool_button(
+                ui,
+                Icon::Symmetry,
+                self.mirror_x,
+                "Simetría horizontal (espejo X)",
+            )
+            .clicked()
+            {
+                self.mirror_x = !self.mirror_x;
+            }
+            ui.toggle_value(&mut self.mirror_y, "Espejo Y")
+                .on_hover_text("Simetría vertical");
+            if let Some(i) = idx {
+                if icons::tool_button(ui, Icon::FlipH, false, "Voltear horizontalmente").clicked() {
+                    let doc = &mut self.docs[i];
+                    let before = doc.image.clone();
+                    doc.image.flip_h(None);
+                    doc.history.record(before, &doc.image);
+                    doc.changed = true;
+                }
+                if icons::tool_button(ui, Icon::FlipV, false, "Voltear verticalmente").clicked() {
+                    let doc = &mut self.docs[i];
+                    let before = doc.image.clone();
+                    doc.image.flip_v(None);
+                    doc.history.record(before, &doc.image);
+                    doc.changed = true;
+                }
+            }
+        });
         ui.label(
             RichText::new("Clic derecho: tomar color")
                 .small()
@@ -526,10 +649,10 @@ impl SpriteTab {
         });
         let rel = doc.rel.clone();
         if ui
-            .add_enabled(
-                self.docs[i].dirty(),
-                egui::Button::new("💾 Guardar (Ctrl+S)"),
-            )
+            .add_enabled_ui(self.docs[i].dirty(), |ui| {
+                icons::button(ui, Icon::Save, "Guardar (Ctrl+S)", ButtonStyle::Normal)
+            })
+            .inner
             .clicked()
         {
             status.report(self.save(root, &rel));
@@ -698,13 +821,22 @@ fn upload(ctx: &egui::Context, doc: &mut SpriteDoc) {
     doc.changed = false;
 }
 
+#[derive(Clone, Copy)]
+struct CanvasOpts {
+    tool: Tool,
+    color: Rgba,
+    brush_size: i32,
+    mirror_x: bool,
+    mirror_y: bool,
+    onion_skin: bool,
+    show_grid: bool,
+}
+
 /// El lienzo. Devuelve el color tomado con el cuentagotas o el clic derecho.
 fn canvas(
     ui: &mut egui::Ui,
     doc: &mut SpriteDoc,
-    tool: Tool,
-    color: Rgba,
-    show_grid: bool,
+    opts: CanvasOpts,
     checker: Option<&TextureHandle>,
 ) -> Option<Rgba> {
     let (w, h) = (doc.image.width as f32, doc.image.height as f32);
@@ -740,11 +872,33 @@ fn canvas(
                 painter.image(checker.id(), rect, uv, Color32::WHITE);
             }
             if let Some(tex) = &doc.texture {
+                // Papel cebolla: dibuja el cuadro anterior semitransparente debajo de cada cuadro.
+                if opts.onion_skin
+                    && let Some([fw, fh]) = doc.frame.filter(|f| f[0] > 0 && f[1] > 0)
+                {
+                    let count = doc.image.width / fw;
+                    for f in 1..count {
+                        let prev_uv = Rect::from_min_size(
+                            pos2(((f - 1) * fw) as f32 / w, 0.0),
+                            vec2(fw as f32 / w, (fh as f32 / h).min(1.0)),
+                        );
+                        let dst = Rect::from_min_size(
+                            pos2(rect.left() + (f * fw) as f32 * zoom, rect.top()),
+                            vec2(fw as f32 * zoom, fh.min(doc.image.height) as f32 * zoom),
+                        );
+                        painter.image(
+                            tex.id(),
+                            dst,
+                            prev_uv,
+                            Color32::from_rgba_unmultiplied(120, 210, 255, 85),
+                        );
+                    }
+                }
                 let uv = Rect::from_min_max(Pos2::ZERO, pos2(1.0, 1.0));
                 painter.image(tex.id(), rect, uv, Color32::WHITE);
             }
             // Cuadrícula de píxeles y de cuadros.
-            if show_grid && zoom >= 6.0 {
+            if opts.show_grid && zoom >= 6.0 {
                 let faint = Stroke::new(1.0, Color32::from_white_alpha(14));
                 for x in 1..doc.image.width {
                     let px = rect.left() + x as f32 * zoom;
@@ -763,6 +917,14 @@ fn canvas(
                 for y in (fh..doc.image.height).step_by(fh as usize) {
                     painter.hline(rect.x_range(), rect.top() + y as f32 * zoom, strong);
                 }
+            }
+            // Guías de simetría.
+            let axis_stroke = Stroke::new(1.5, theme::cyan().gamma_multiply(0.65));
+            if opts.mirror_x {
+                painter.vline(rect.center().x, rect.y_range(), axis_stroke);
+            }
+            if opts.mirror_y {
+                painter.hline(rect.x_range(), rect.center().y, axis_stroke);
             }
             painter.rect_stroke(
                 rect,
@@ -815,12 +977,12 @@ fn canvas(
             match (pressed_here, pointer) {
                 (true, Some(p)) => {
                     let p = to_pixel(p);
-                    if tool == Tool::Picker {
+                    if opts.tool == Tool::Picker {
                         if let Some(c) = doc.image.get(p.0, p.1) {
                             picked = Some(c);
                         }
                     } else {
-                        apply(doc, tool, color, p);
+                        apply(doc, opts, p);
                     }
                 }
                 _ => finish_stroke(doc),
@@ -831,10 +993,10 @@ fn canvas(
                 && let Some(p) = response.interact_pointer_pos().or(response.hover_pos())
             {
                 let p = to_pixel(p);
-                if tool == Tool::Picker {
+                if opts.tool == Tool::Picker {
                     picked = doc.image.get(p.0, p.1).or(picked);
                 } else {
-                    apply(doc, tool, color, p);
+                    apply(doc, opts, p);
                     finish_stroke(doc);
                 }
             }
@@ -842,34 +1004,66 @@ fn canvas(
     picked
 }
 
-/// Aplica la herramienta en el píxel `p` (empezando el trazo si hace falta).
-fn apply(doc: &mut SpriteDoc, tool: Tool, color: Rgba, p: (i32, i32)) {
+/// Aplica la herramienta en el píxel `p` (con simetría y tamaño de pincel).
+fn apply(doc: &mut SpriteDoc, opts: CanvasOpts, p: (i32, i32)) {
+    let w = doc.image.width as i32;
+    let h = doc.image.height as i32;
     let stroke = doc.stroke.get_or_insert_with(|| Stroke2 {
         before: doc.image.clone(),
         start: p,
         last: p,
     });
     let first = stroke.start == p && stroke.last == p && doc.image == stroke.before;
-    match tool {
+    let mx = |pt: (i32, i32)| (w - 1 - pt.0, pt.1);
+    let my = |pt: (i32, i32)| (pt.0, h - 1 - pt.1);
+    let mut pairs = vec![(stroke.last, p, stroke.start)];
+    if opts.mirror_x {
+        pairs.push((mx(stroke.last), mx(p), mx(stroke.start)));
+    }
+    if opts.mirror_y {
+        pairs.push((my(stroke.last), my(p), my(stroke.start)));
+    }
+    if opts.mirror_x && opts.mirror_y {
+        pairs.push((my(mx(stroke.last)), my(mx(p)), my(mx(stroke.start))));
+    }
+
+    match opts.tool {
         Tool::Pencil | Tool::Eraser => {
-            let c = if tool == Tool::Eraser {
+            let c = if opts.tool == Tool::Eraser {
                 TRANSPARENT
             } else {
-                color
+                opts.color
             };
-            doc.image.line(stroke.last, p, c);
+            for (from, to, _) in pairs {
+                if opts.brush_size <= 1 {
+                    doc.image.line(from, to, c);
+                } else {
+                    // Interpolar pasos de la línea pintando bloques de tamaño `brush_size`.
+                    let steps = (to.0 - from.0).abs().max((to.1 - from.1).abs()).max(1);
+                    for s in 0..=steps {
+                        let t = s as f32 / steps as f32;
+                        let x = (from.0 as f32 + (to.0 - from.0) as f32 * t).round() as i32;
+                        let y = (from.1 as f32 + (to.1 - from.1) as f32 * t).round() as i32;
+                        doc.image.stamp(x, y, opts.brush_size, c);
+                    }
+                }
+            }
         }
         Tool::Fill => {
             if first {
-                doc.image.fill(p.0, p.1, color);
+                doc.image.fill(p.0, p.1, opts.color);
             }
         }
-        Tool::Line | Tool::Rect | Tool::FilledRect => {
+        Tool::Line | Tool::Rect | Tool::FilledRect | Tool::Ellipse => {
             doc.image = stroke.before.clone();
-            match tool {
-                Tool::Line => doc.image.line(stroke.start, p, color),
-                Tool::Rect => doc.image.rect(stroke.start, p, color, false),
-                _ => doc.image.rect(stroke.start, p, color, true),
+            for (_, to, start) in pairs {
+                match opts.tool {
+                    Tool::Line => doc.image.line(start, to, opts.color),
+                    Tool::Rect => doc.image.rect(start, to, opts.color, false),
+                    Tool::FilledRect => doc.image.rect(start, to, opts.color, true),
+                    Tool::Ellipse => doc.image.ellipse(start, to, opts.color, false),
+                    _ => {}
+                }
             }
         }
         Tool::Picker => {}

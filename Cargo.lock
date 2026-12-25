@@ -2251,6 +2251,7 @@ dependencies = [
  "egui_kittest",
  "image",
  "log",
+ "motor_audio",
  "rfd",
  "serde_json",
 ]

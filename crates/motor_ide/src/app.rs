@@ -13,15 +13,20 @@ use serde_json::Value;
 
 use crate::agent::{AgentAction, AgentWatch};
 use crate::api::Api;
+use crate::audio_studio::AudioStudio;
 use crate::check::{self, Severity, SyntaxChecker};
 use crate::code::CodeTab;
 use crate::config::{self, Config};
 use crate::icons::{self, ButtonStyle, Icon};
+use crate::inspector::{self, ScriptTemplateKind};
 use crate::journal;
-use crate::maps::MapTab;
+use crate::live;
+use crate::maps::{MapScriptRequest, MapTab};
+use crate::missions::MissionPanel;
 use crate::perf;
 use crate::project::{self, ProjectFiles, full, valid_name};
 use crate::runner::{ConsoleLine, GameRunner, LineKind};
+use crate::settings::ProjectSettings;
 use crate::sprites::SpriteTab;
 use crate::status::Status;
 use crate::tree::{self, Node, ProjectTree, TreeAction};
@@ -32,6 +37,13 @@ enum Tab {
     Code,
     Sprites,
     Maps,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum BottomTab {
+    Console,
+    Problems,
+    Audio,
 }
 
 /// Captura automática (para pruebas y documentación): `MOTOR_SCREENSHOT`.
@@ -81,6 +93,8 @@ struct Workspace {
     nodes: Vec<Node>,
     tree: ProjectTree,
     tab: Tab,
+    /// Vista dividida lado a lado (Escena + Código simultáneos).
+    split_view: bool,
     code: CodeTab,
     sprites: SpriteTab,
     maps: MapTab,
@@ -89,11 +103,26 @@ struct Workspace {
     seen_lines: usize,
     /// ¿Se ve el panel «Rendimiento»?
     show_perf: bool,
+    /// ¿Se ve el panel «En vivo» (entidades y variables Python en tiempo real)?
+    show_live: bool,
+    live_filter: String,
+    /// Panel acoplable de Guía / Misiones (`GUIA.md`).
+    missions: MissionPanel,
+    /// Reproductor de audio y sintetizador 8-bit.
+    audio: AudioStudio,
+    /// Editor visual de `proyecto.json`.
+    settings: ProjectSettings,
+    /// Pestaña del panel inferior (Consola / Problemas / Audio).
+    bottom_tab: BottomTab,
+    /// ¿El panel inferior está expandido?
+    bottom_open: bool,
+    /// Mensajes de error sin leer cuando el dock inferior está colapsado.
+    unread_errors: usize,
     last_tick: Instant,
     dialog: Option<Dialog>,
     /// Cambios de un agente de IA (`motor mcp`).
     agent: AgentWatch,
-    /// Exportación en marcha: (carpeta, zip).
+    /// Exportación en marcha: `(carpeta, zip)`.
     exporting: Option<(PathBuf, Option<PathBuf>)>,
 }
 
@@ -143,6 +172,7 @@ impl IdeApp {
             .or_else(config::default_path);
         let config = Config::load(config_path);
         let parent = config.projects_dir.clone().unwrap_or_else(default_parent);
+        theme::set_code_size(config.code_size);
         theme::install_fonts(&cc.egui_ctx);
         theme::apply(&cc.egui_ctx, config.light);
         let capture = std::env::var_os("MOTOR_SCREENSHOT").map(|p| Capture {
@@ -252,7 +282,20 @@ impl IdeApp {
         let ctx = ui.ctx().clone();
         let mut open = None;
         egui::CentralPanel::default().show(ui, |ui| {
-            ui.add_space((ui.available_height() * 0.12).min(90.0));
+            // Fondo sutil estilo estudio de videojuegos (cuadrícula de puntos).
+            let bg_rect = ui.max_rect();
+            let dot_color = theme::dim().gamma_multiply(0.16);
+            let step = 28.0;
+            let mut y = bg_rect.top() + 14.0;
+            while y < bg_rect.bottom() {
+                let mut x = bg_rect.left() + 14.0;
+                while x < bg_rect.right() {
+                    ui.painter().circle_filled(egui::pos2(x, y), 1.1, dot_color);
+                    x += step;
+                }
+                y += step;
+            }
+            ui.add_space((ui.available_height() * 0.10).min(80.0));
             ui.vertical_centered(|ui| {
                 ui.horizontal(|ui| {
                     let w = 300.0;
@@ -269,7 +312,7 @@ impl IdeApp {
                 });
                 ui.label(
                     RichText::new(
-                        "Haz juegos 2D con Python: código, sprites y mapas en un solo sitio.",
+                        "Crea juegos 2D con Python: arrastra objetos al mapa, dibuja sprites y programa en vivo.",
                     )
                     .color(theme::dim()),
                 );
@@ -560,11 +603,11 @@ impl IdeApp {
             ui.heading("Primeros pasos");
             ui.add_space(6.0);
             let tips: [(Icon, &str, &str); 5] = [
-                (Icon::Folder, "Proyecto (izquierda)", "Todos los archivos del juego. Clic derecho para crear, renombrar o borrar. También puedes arrastrar imágenes y sonidos desde el explorador."),
-                (Icon::Code, "Código", "Tus scripts de Python. Los errores se marcan mientras escribes; Ctrl+Espacio sugiere lo que existe en el motor."),
-                (Icon::Sprite, "Sprites", "Dibuja los personajes y los tiles pixel a pixel, con animaciones."),
-                (Icon::Map, "Mapas", "Pinta los niveles con tiles y coloca monedas, enemigos y al jugador."),
-                (Icon::Play, "Ejecutar (F5)", "Guarda todo, revisa que no haya errores y lanza el juego. Mientras corre, cada vez que guardas se actualiza."),
+                (Icon::Folder, "Proyecto (izquierda)", "Tus archivos del juego. Arrastra prefabs o imágenes directo al mapa, o scripts/sonidos al código. También puedes soltar archivos desde tu computadora."),
+                (Icon::Map, "Mapas · Arrastra y suelta", "Pinta terrenos o arrastra prefabs desde la Paleta al lienzo. Haz doble clic en cualquier objeto para abrir o crear su script Python."),
+                (Icon::Code, "Código + Recetas", "Escribe en Python con autocompletado (Ctrl+Espacio), correcciones en 1 clic y la biblioteca de Recetas listas para insertar."),
+                (Icon::Sprite, "Sprites y Sonido 8-bit", "Dibuja personajes pixel a pixel (con simetría y cuadros de animación) y genera efectos retro desde el Estudio 8-bit."),
+                (Icon::Play, "Ejecutar (F5) y En vivo", "Guarda todo, revisa errores y lanza el juego. Usa «En vivo» para ver variables Python en tiempo real y «Hitboxes» (F2) para ver colisiones."),
             ];
             for (icon, title, text) in tips {
                 ui.horizontal_top(|ui| {
@@ -676,12 +719,17 @@ impl Workspace {
             "Proyecto «{}» abierto. F5 revisa y ejecuta el juego; al guardar, el juego en marcha se actualiza.",
             if files.title.is_empty() { "sin título" } else { &files.title }
         ));
+        let mut missions = MissionPanel::default();
+        missions.load(&root);
+        let auto_missions = missions.has_guide();
+        missions.open = auto_missions;
         let mut ws = Self {
             nodes: tree::scan(&root),
             tree: ProjectTree::default(),
             root,
             files,
             tab: Tab::Code,
+            split_view: false,
             code: CodeTab::new(api.clone(), checker.clone()),
             sprites: SpriteTab::default(),
             maps: MapTab::default(),
@@ -689,27 +737,35 @@ impl Workspace {
             status: Status::default(),
             seen_lines: 0,
             show_perf: false,
+            show_live: false,
+            live_filter: String::new(),
+            missions,
+            audio: AudioStudio::default(),
+            settings: ProjectSettings::default(),
+            bottom_tab: BottomTab::Console,
+            bottom_open: true,
+            unread_errors: 0,
             last_tick: Instant::now(),
             dialog: None,
             agent: AgentWatch::default(),
             exporting: None,
         };
         ws.agent.poll(&ws.root);
+        // Abrir siempre la escena inicial en segundo plano (útil para vista dividida).
+        let start_scene = Some(ws.files.start_scene.clone())
+            .filter(|s| ws.files.scenes.contains(s))
+            .or_else(|| ws.files.scenes.first().cloned());
+        if let Some(scene) = start_scene {
+            let _ = ws.maps.open(&ws.root, &scene);
+        }
         match open {
             Some(rel) => ws.open_file(&rel),
             None => {
-                // Empezar con algo abierto: el primer script, imagen y escena.
                 if let Some(first) = ws.files.scripts.first().cloned() {
                     let _ = ws.code.open(&ws.root, &first);
                 }
                 if let Some(first) = ws.files.images.first().cloned() {
                     let _ = ws.sprites.open(&ws.root, &first);
-                }
-                let scene = Some(ws.files.start_scene.clone())
-                    .filter(|s| ws.files.scenes.contains(s))
-                    .or_else(|| ws.files.scenes.first().cloned());
-                if let Some(scene) = scene {
-                    let _ = ws.maps.open(&ws.root, &scene);
                 }
             }
         }
@@ -730,12 +786,20 @@ impl Workspace {
             .iter()
             .any(|e| lower.ends_with(e))
         {
-            self.tab = Tab::Code;
+            if !self.split_view {
+                self.tab = Tab::Code;
+            }
             self.code.open(&self.root, &rel)
         } else if lower.ends_with(".wav") || lower.ends_with(".ogg") {
-            Err(format!(
-                "{rel} es un sonido: úsalo desde un script con Audio.play(\"{rel}\")"
-            ))
+            self.bottom_open = true;
+            self.bottom_tab = BottomTab::Audio;
+            match self.audio.preview_file(&self.root, &rel) {
+                Ok(msg) => {
+                    self.status.ok(msg);
+                    Ok(())
+                }
+                Err(e) => Err(e),
+            }
         } else {
             Err(format!("el IDE no sabe abrir {rel}"))
         };
@@ -762,7 +826,25 @@ impl Workspace {
         Ok(code + images.len() + scenes)
     }
 
+    /// Guarda todos los archivos modificados (o el actual) con aviso de recarga en vivo.
     fn save_current(&mut self) {
+        let running = self.runner.is_running();
+        let dirty = self.dirty_files();
+        if dirty.len() > 1 {
+            match self.save_all() {
+                Ok(n) => {
+                    if running {
+                        self.status
+                            .live(format!("Guardados {n} archivo(s) · Actualizado en vivo"));
+                    } else {
+                        self.status.ok(format!("Guardados {n} archivo(s)"));
+                    }
+                }
+                Err(e) => self.status.error(e),
+            }
+            self.refresh();
+            return;
+        }
         let result = match self.tab {
             Tab::Code => self.code.save_current(&self.root),
             Tab::Sprites => {
@@ -772,8 +854,151 @@ impl Workspace {
             }
             Tab::Maps => self.maps.save_current(&self.root),
         };
-        self.status.report(result);
+        match result {
+            Ok(msg) => {
+                if running {
+                    self.status.live(format!("{msg} · Actualizado en vivo"));
+                } else {
+                    self.status.ok(msg);
+                }
+            }
+            Err(e) => self.status.error(e),
+        }
         self.refresh();
+    }
+
+    /// Crea un script contextual desde un objeto del mapa o prefab y devuelve `(rel, spec)`.
+    fn create_contextual_script(
+        &mut self,
+        stem: &str,
+        kind: ScriptTemplateKind,
+    ) -> Result<(String, String), String> {
+        let mut base = if valid_name(stem) {
+            stem.to_owned()
+        } else {
+            "objeto".to_owned()
+        };
+        if full(&self.root, &format!("scripts/{base}.py")).exists() {
+            for n in 2..=99 {
+                let cand = format!("{base}_{n}");
+                if !full(&self.root, &format!("scripts/{cand}.py")).exists() {
+                    base = cand;
+                    break;
+                }
+            }
+        }
+        let rel = format!("scripts/{base}.py");
+        let path = full(&self.root, &rel);
+        let (cls, src) = inspector::generate_script_source(&base, kind);
+        std::fs::create_dir_all(path.parent().unwrap_or(&self.root)).map_err(|e| e.to_string())?;
+        std::fs::write(&path, src).map_err(|e| format!("no se pudo crear {rel}: {e}"))?;
+        let spec = format!("{base}.{cls}");
+        self.refresh();
+        Ok((rel, spec))
+    }
+
+    /// Procesa las solicitudes que conectan Mapas ↔ Código ↔ Sprites.
+    fn handle_cross_tab_requests(&mut self) {
+        if let Some(req) = self.maps.script_request.take() {
+            match req {
+                MapScriptRequest::Open(rel) => {
+                    if !self.split_view {
+                        self.tab = Tab::Code;
+                    }
+                    if let Err(e) = self.code.open(&self.root, &rel) {
+                        self.status.error(e);
+                    }
+                }
+                MapScriptRequest::CreateForEntity {
+                    scene_rel,
+                    entity_index,
+                    stem,
+                    template_kind,
+                } => match self.create_contextual_script(&stem, template_kind) {
+                    Ok((rel, spec)) => {
+                        self.maps
+                            .attach_script_to_entity(&scene_rel, entity_index, &spec);
+                        if !self.split_view {
+                            self.tab = Tab::Code;
+                        }
+                        let _ = self.code.open(&self.root, &rel);
+                        self.status.live(format!(
+                            "Creado {rel} y conectado al objeto como «{spec}»"
+                        ));
+                    }
+                    Err(e) => self.status.error(e),
+                },
+            }
+        }
+        if self.maps.new_prefab_request {
+            self.maps.new_prefab_request = false;
+            self.dialog = Some(Dialog::NewPrefab {
+                name: String::new(),
+            });
+        }
+        if let Some((prefab_rel, stem, kind)) = self.code.create_script_for_prefab.take() {
+            match self.create_contextual_script(&stem, kind) {
+                Ok((rel, spec)) => {
+                    self.code.attach_script_to_prefab(&prefab_rel, &spec);
+                    let _ = self.code.open(&self.root, &rel);
+                    self.status
+                        .live(format!("Creado {rel} y conectado al prefab ({spec})"));
+                }
+                Err(e) => self.status.error(e),
+            }
+        }
+        if let Some((img_rel, frame)) = self.sprites.create_prefab_request.take() {
+            let _ = self.sprites.save_current(&self.root);
+            let stem = Path::new(&img_rel)
+                .file_stem()
+                .map_or_else(|| "objeto".to_owned(), |s| s.to_string_lossy().into_owned());
+            let clean: String = stem
+                .to_lowercase()
+                .chars()
+                .map(|c| if c.is_alphanumeric() || c == '_' { c } else { '_' })
+                .collect();
+            let mut name = if valid_name(&clean) {
+                clean
+            } else {
+                "objeto".to_owned()
+            };
+            if full(&self.root, &format!("prefabs/{name}.json")).exists() {
+                for n in 2..=99 {
+                    let cand = format!("{name}_{n}");
+                    if !full(&self.root, &format!("prefabs/{cand}.json")).exists() {
+                        name = cand;
+                        break;
+                    }
+                }
+            }
+            let rel = format!("prefabs/{name}.json");
+            let mut sprite = serde_json::json!({ "imagen": img_rel });
+            if let Some(f) = frame {
+                sprite["cuadro"] = serde_json::json!(f);
+            }
+            let size = frame.unwrap_or([16, 16]);
+            let val = serde_json::json!({
+                "componentes": {
+                    "sprite": sprite,
+                    "colisionador": { "forma": "caja", "tamano": size },
+                    "etiquetas": [name],
+                }
+            });
+            let path = full(&self.root, &rel);
+            let res = std::fs::create_dir_all(path.parent().unwrap_or(&self.root))
+                .and_then(|()| std::fs::write(&path, json_fmt::to_pretty(&val)));
+            match res {
+                Ok(()) => {
+                    self.refresh();
+                    self.maps.reload_changed(&self.root);
+                    self.tab = Tab::Maps;
+                    self.status.live(format!(
+                        "Prefab «{name}» listo · arrástralo desde la Paleta de Objetos al mapa"
+                    ));
+                }
+                Err(e) => self.status.error(format!("no se pudo crear {rel}: {e}")),
+            }
+        }
     }
 
     /// Guarda todo, revisa el proyecto y, si no hay errores, lanza el juego.
@@ -941,15 +1166,19 @@ impl Workspace {
         }
         let lines = self.runner.lines();
         for line in lines.iter().skip(self.seen_lines.min(lines.len())) {
-            if line.kind == LineKind::Error
-                && !line.from_check
-                && let Some((path, number)) = &line.location
-            {
-                let rel = self.project_path(path);
-                self.code.mark_error(&rel, *number);
-                self.status.error(format!(
-                    "Error en {rel}, línea {number}: haz clic en la consola para ir allí"
-                ));
+            if line.kind == LineKind::Error {
+                if !self.bottom_open || self.bottom_tab != BottomTab::Console {
+                    self.unread_errors = self.unread_errors.saturating_add(1);
+                }
+                if !line.from_check
+                    && let Some((path, number)) = &line.location
+                {
+                    let rel = self.project_path(path);
+                    self.code.mark_error(&rel, *number);
+                    self.status.error(format!(
+                        "Error en {rel}, línea {number}: haz clic en la consola para ir allí"
+                    ));
+                }
             }
         }
         self.seen_lines = count;
@@ -1000,6 +1229,11 @@ impl Workspace {
                                     action = Some(TreeAction::New(dir.to_owned()));
                                     ui.close();
                                 }
+                            }
+                            ui.separator();
+                            if ui.button("Sonido 8-bit…").clicked() {
+                                self.audio.open_synth();
+                                ui.close();
                             }
                         });
                     });
@@ -1434,65 +1668,287 @@ impl Workspace {
             });
     }
 
-    fn console(&mut self, ui: &mut egui::Ui) {
-        let mut jump = None;
-        egui::Panel::bottom("consola")
+    fn live_panel(&mut self, ui: &mut egui::Ui) {
+        if !self.show_live {
+            return;
+        }
+        let running = self.runner.is_running();
+        let live_state = self.runner.live();
+        let mut open_script = None;
+        egui::Panel::right("inspector_vivo")
             .resizable(true)
-            .default_size(150.0)
-            .size_range(60.0..=600.0)
+            .default_size(290.0)
+            .size_range(230.0..=520.0)
             .show(ui, |ui| {
-                ui.add_space(4.0);
+                ui.add_space(6.0);
                 ui.horizontal(|ui| {
+                    icons::show(ui, Icon::Bolt, theme::cyan());
                     ui.label(
-                        RichText::new("CONSOLA")
+                        RichText::new("EN VIVO")
                             .small()
                             .strong()
                             .color(theme::dim()),
                     );
-                    ui.label(
-                        RichText::new("print() de tus scripts, mensajes del motor y errores")
-                            .small()
-                            .color(theme::dim()),
-                    );
                     ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
-                        if ui.small_button("Limpiar").clicked() {
-                            self.runner.clear();
-                            self.seen_lines = 0;
+                        if ui.small_button("×").on_hover_text("Cerrar").clicked() {
+                            self.show_live = false;
+                            self.runner.set_inspecting(false);
                         }
                     });
                 });
-                ScrollArea::vertical()
-                    .stick_to_bottom(true)
-                    .auto_shrink([false, false])
-                    .show(ui, |ui| {
-                        for line in self.runner.lines() {
-                            let color = match line.kind {
-                                LineKind::Output => theme::text(),
-                                LineKind::Info => theme::dim(),
-                                LineKind::Warning => theme::warning(),
-                                LineKind::Error => theme::error(),
-                                LineKind::System => theme::accent(),
-                            };
-                            let text = RichText::new(&line.text)
-                                .monospace()
-                                .size(13.0)
-                                .color(color);
-                            match &line.location {
-                                Some(loc) => {
-                                    if ui
-                                        .link(text.underline())
-                                        .on_hover_text("Abrir el archivo en esta línea")
-                                        .clicked()
-                                    {
-                                        jump = Some((loc.clone(), line.from_check));
-                                    }
-                                }
-                                None => {
-                                    ui.label(text);
-                                }
+                ui.separator();
+                open_script = live::show(ui, &live_state, running, &mut self.live_filter);
+            });
+        if let Some(spec) = open_script {
+            let module = spec.split('.').next().unwrap_or(&spec);
+            let rel = format!("scripts/{module}.py");
+            if full(&self.root, &rel).exists() {
+                self.open_file(&rel);
+            }
+        }
+    }
+
+    fn missions_panel(&mut self, ui: &mut egui::Ui) {
+        if !self.missions.open || !self.missions.available() {
+            return;
+        }
+        let root = self.root.clone();
+        let mut open_rel = None;
+        egui::Panel::right("misiones")
+            .resizable(true)
+            .default_size(310.0)
+            .size_range(240.0..=520.0)
+            .show(ui, |ui| {
+                open_rel = self.missions.ui(ui, &root, &mut self.status);
+            });
+        if let Some(rel) = open_rel {
+            self.open_file(&rel);
+        }
+    }
+
+    fn console(&mut self, ui: &mut egui::Ui) {
+        let problems = self.code.all_problems();
+        let problem_count = problems.len();
+        let mut jump: Option<((String, usize), bool)> = None;
+
+        if !self.bottom_open {
+            egui::Panel::bottom("consola")
+                .frame(
+                    egui::Frame::new()
+                        .fill(theme::panel())
+                        .stroke(egui::Stroke::new(1.0, theme::border()))
+                        .inner_margin(egui::Margin::symmetric(10, 3)),
+                )
+                .show(ui, |ui| {
+                    ui.horizontal(|ui| {
+                        if ui
+                            .selectable_label(false, RichText::new("CONSOLA").small().strong())
+                            .clicked()
+                        {
+                            self.bottom_open = true;
+                            self.bottom_tab = BottomTab::Console;
+                            self.unread_errors = 0;
+                        }
+                        if self.unread_errors > 0 {
+                            ui.label(
+                                RichText::new(format!("{} error(es)", self.unread_errors))
+                                    .small()
+                                    .strong()
+                                    .color(theme::error()),
+                            );
+                        }
+                        let prob_label = if problem_count > 0 {
+                            format!("Problemas ({problem_count})")
+                        } else {
+                            "Problemas".to_owned()
+                        };
+                        if ui
+                            .selectable_label(
+                                false,
+                                RichText::new(prob_label).small().color(if problem_count > 0 {
+                                    theme::warning()
+                                } else {
+                                    theme::dim()
+                                }),
+                            )
+                            .clicked()
+                        {
+                            self.bottom_open = true;
+                            self.bottom_tab = BottomTab::Problems;
+                        }
+                        if ui
+                            .selectable_label(false, RichText::new("Audio").small().color(theme::dim()))
+                            .clicked()
+                        {
+                            self.bottom_open = true;
+                            self.bottom_tab = BottomTab::Audio;
+                        }
+                        ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+                            if icons::button(ui, Icon::ChevronUp, "", ButtonStyle::Flat)
+                                .on_hover_text("Mostrar panel inferior")
+                                .clicked()
+                            {
+                                self.bottom_open = true;
+                                self.unread_errors = 0;
                             }
+                        });
+                    });
+                });
+            return;
+        }
+
+        egui::Panel::bottom("consola")
+            .resizable(true)
+            .default_size(150.0)
+            .size_range(70.0..=600.0)
+            .show(ui, |ui| {
+                ui.add_space(4.0);
+                ui.horizontal(|ui| {
+                    if ui
+                        .selectable_label(
+                            self.bottom_tab == BottomTab::Console,
+                            RichText::new("CONSOLA").small().strong(),
+                        )
+                        .clicked()
+                    {
+                        self.bottom_tab = BottomTab::Console;
+                        self.unread_errors = 0;
+                    }
+                    let prob_label = if problem_count > 0 {
+                        format!("Problemas ({problem_count})")
+                    } else {
+                        "Problemas".to_owned()
+                    };
+                    if ui
+                        .selectable_label(
+                            self.bottom_tab == BottomTab::Problems,
+                            RichText::new(prob_label).small().color(if problem_count > 0 {
+                                theme::warning()
+                            } else if self.bottom_tab == BottomTab::Problems {
+                                theme::text()
+                            } else {
+                                theme::dim()
+                            }),
+                        )
+                        .clicked()
+                    {
+                        self.bottom_tab = BottomTab::Problems;
+                    }
+                    let audio_label = if self.audio.current.is_some() {
+                        "Audio ●"
+                    } else {
+                        "Audio"
+                    };
+                    if ui
+                        .selectable_label(
+                            self.bottom_tab == BottomTab::Audio,
+                            RichText::new(audio_label).small().color(
+                                if self.bottom_tab == BottomTab::Audio {
+                                    theme::text()
+                                } else {
+                                    theme::dim()
+                                },
+                            ),
+                        )
+                        .clicked()
+                    {
+                        self.bottom_tab = BottomTab::Audio;
+                    }
+                    if self.bottom_tab == BottomTab::Console {
+                        ui.label(
+                            RichText::new("print() de tus scripts, mensajes del motor y errores")
+                                .small()
+                                .color(theme::dim()),
+                        );
+                    }
+                    ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+                        if icons::button(ui, Icon::ChevronDown, "", ButtonStyle::Flat)
+                            .on_hover_text("Minimizar panel inferior")
+                            .clicked()
+                        {
+                            self.bottom_open = false;
+                        }
+                        if self.bottom_tab == BottomTab::Console
+                            && ui.small_button("Limpiar").clicked()
+                        {
+                            self.runner.clear();
+                            self.seen_lines = 0;
+                            self.unread_errors = 0;
                         }
                     });
+                });
+                ui.add_space(2.0);
+                match self.bottom_tab {
+                    BottomTab::Console => {
+                        ScrollArea::vertical()
+                            .stick_to_bottom(true)
+                            .auto_shrink([false, false])
+                            .show(ui, |ui| {
+                                for line in self.runner.lines() {
+                                    let color = match line.kind {
+                                        LineKind::Output => theme::text(),
+                                        LineKind::Info => theme::dim(),
+                                        LineKind::Warning => theme::warning(),
+                                        LineKind::Error => theme::error(),
+                                        LineKind::System => theme::accent(),
+                                    };
+                                    let text = RichText::new(&line.text)
+                                        .monospace()
+                                        .size(13.0)
+                                        .color(color);
+                                    match &line.location {
+                                        Some(loc) => {
+                                            if ui
+                                                .link(text.underline())
+                                                .on_hover_text("Abrir el archivo en esta línea")
+                                                .clicked()
+                                            {
+                                                jump = Some((loc.clone(), line.from_check));
+                                            }
+                                        }
+                                        None => {
+                                            ui.label(text);
+                                        }
+                                    }
+                                }
+                            });
+                    }
+                    BottomTab::Problems => {
+                        ScrollArea::vertical()
+                            .auto_shrink([false, false])
+                            .show(ui, |ui| {
+                                if problems.is_empty() {
+                                    ui.add_space(6.0);
+                                    ui.label(
+                                        RichText::new("Sin problemas detectados en los archivos abiertos.")
+                                            .color(theme::ok()),
+                                    );
+                                } else {
+                                    for p in &problems {
+                                        let (icon, color) = match p.severity {
+                                            Severity::Error => (Icon::Error, theme::error()),
+                                            Severity::Warning => (Icon::Warning, theme::warning()),
+                                        };
+                                        ui.horizontal(|ui| {
+                                            icons::show(ui, icon, color);
+                                            let label = format!("{}:{} · {}", p.rel, p.line, p.message);
+                                            if ui
+                                                .link(RichText::new(label).color(color))
+                                                .on_hover_text("Ir a esta línea")
+                                                .clicked()
+                                            {
+                                                jump = Some(((p.rel.clone(), p.line), true));
+                                            }
+                                        });
+                                    }
+                                }
+                            });
+                    }
+                    BottomTab::Audio => {
+                        let root = self.root.clone();
+                        self.audio.player_ui(ui, &root, &mut self.status);
+                    }
+                }
             });
         if let Some(((path, line), from_check)) = jump {
             let rel = self.project_path(&path);
@@ -1664,7 +2120,7 @@ impl IdeApp {
                 ws.runner.step();
             }
         }
-        let (run, stop, save, tab) = ctx.input_mut(|i| {
+        let (run, stop, save, tab, zoom_in, zoom_out, zoom_reset) = ctx.input_mut(|i| {
             let tab = [
                 (Key::Num1, Tab::Code),
                 (Key::Num2, Tab::Sprites),
@@ -1678,8 +2134,27 @@ impl IdeApp {
                 i.consume_key(Modifiers::SHIFT, Key::F5),
                 i.consume_key(Modifiers::COMMAND, Key::S),
                 tab,
+                i.consume_key(Modifiers::COMMAND, Key::Plus)
+                    || i.consume_key(Modifiers::COMMAND, Key::Equals),
+                i.consume_key(Modifiers::COMMAND, Key::Minus),
+                i.consume_key(Modifiers::COMMAND, Key::Num0),
             )
         });
+        if zoom_in || zoom_out || zoom_reset {
+            let next = if zoom_reset {
+                15.0
+            } else if zoom_in {
+                (theme::code_size() + 1.5).clamp(11.0, 28.0)
+            } else {
+                (theme::code_size() - 1.5).clamp(11.0, 28.0)
+            };
+            theme::set_code_size(next);
+            self.config.code_size = next;
+            self.config.save();
+            if let Some(ws) = &mut self.ws {
+                ws.status.ok(format!("Tamaño de código: {:.0} px", next));
+            }
+        }
         let Some(ws) = &mut self.ws else {
             return;
         };
@@ -1693,6 +2168,7 @@ impl IdeApp {
             ws.save_current();
         }
         if let Some(t) = tab {
+            ws.split_view = false;
             ws.tab = t;
         }
     }
@@ -1703,6 +2179,7 @@ impl IdeApp {
             .frame(
                 egui::Frame::new()
                     .fill(theme::bg())
+                    .stroke(egui::Stroke::new(1.0, theme::border()))
                     .inner_margin(egui::Margin::symmetric(12, 7)),
             )
             .show(ui, |ui| {
@@ -1725,27 +2202,43 @@ impl IdeApp {
                         .size(16.0)
                         .strong(),
                     );
-                    ui.add_space(18.0);
+                    ui.add_space(14.0);
                     for (tab, icon, label, key) in [
                         (Tab::Code, Icon::Code, "Código", "Ctrl+1"),
                         (Tab::Sprites, Icon::Sprite, "Sprites", "Ctrl+2"),
                         (Tab::Maps, Icon::Map, "Mapas", "Ctrl+3"),
                     ] {
-                        let style = if ws.tab == tab {
-                            ButtonStyle::Selected
-                        } else {
-                            ButtonStyle::Normal
-                        };
-                        if icons::button(ui, icon, label, style)
+                        let active = !ws.split_view && ws.tab == tab;
+                        if icons::tab_button(ui, icon, label, active)
                             .on_hover_text(key)
                             .clicked()
                         {
+                            ws.split_view = false;
                             ws.tab = tab;
                         }
                     }
+                    let split_style = if ws.split_view {
+                        ButtonStyle::Selected
+                    } else {
+                        ButtonStyle::Flat
+                    };
+                    if icons::button(ui, Icon::Split, "", split_style)
+                        .on_hover_text("Vista dividida: Escena a la izquierda y Código a la derecha")
+                        .clicked()
+                    {
+                        ws.split_view = !ws.split_view;
+                    }
+
                     ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
                         theme_toggle(ui, &mut self.config);
-                        ui.add_space(6.0);
+                        if icons::button(ui, Icon::Settings, "", ButtonStyle::Flat)
+                            .on_hover_text("Ajustes del juego (proyecto.json)")
+                            .clicked()
+                            && let Err(e) = ws.settings.open(&ws.root)
+                        {
+                            ws.status.error(e);
+                        }
+                        ui.add_space(4.0);
                         if ws.runner.is_running() {
                             if icons::button(
                                 ui,
@@ -1777,7 +2270,7 @@ impl IdeApp {
                                 {
                                     ws.runner.toggle_pause();
                                 }
-                                ui.label(RichText::new("⏸ en pausa").color(theme::warning()));
+                                ui.label(RichText::new("en pausa").color(theme::warning()));
                             } else {
                                 if icons::button(ui, Icon::Pause, "Pausa", ButtonStyle::Normal)
                                     .on_hover_text("F6: congela el juego (también los scripts)")
@@ -1785,7 +2278,20 @@ impl IdeApp {
                                 {
                                     ws.runner.toggle_pause();
                                 }
-                                ui.label(RichText::new("● en marcha").color(theme::ok()));
+                                ui.label(RichText::new("en marcha").color(theme::ok()));
+                                icons::pulse_dot(ui, theme::ok());
+                            }
+                            let hb_on = ws.runner.debug_hitboxes();
+                            let hb_style = if hb_on {
+                                ButtonStyle::Selected
+                            } else {
+                                ButtonStyle::Flat
+                            };
+                            if icons::button(ui, Icon::Eye, "", hb_style)
+                                .on_hover_text("Mostrar/ocultar hitboxes y sensores en el juego (F2)")
+                                .clicked()
+                            {
+                                ws.runner.set_debug_hitboxes(!hb_on);
                             }
                         } else if icons::button(
                             ui,
@@ -1798,20 +2304,51 @@ impl IdeApp {
                         {
                             ws.run(None, &self.api, self.checker.as_ref());
                         }
-                        let style = if ws.show_perf {
+                        if ws.missions.available() {
+                            let m_style = if ws.missions.open {
+                                ButtonStyle::Selected
+                            } else {
+                                ButtonStyle::Flat
+                            };
+                            if icons::button(ui, Icon::Book, "Guía", m_style)
+                                .on_hover_text("Mostrar u ocultar la guía y retos del proyecto")
+                                .clicked()
+                            {
+                                ws.missions.open = !ws.missions.open;
+                            }
+                        }
+                        let live_style = if ws.show_live {
                             ButtonStyle::Selected
                         } else {
                             ButtonStyle::Flat
                         };
-                        if icons::button(ui, Icon::Chart, "", style)
+                        if icons::button(ui, Icon::Bolt, "", live_style)
+                            .on_hover_text("Inspector en vivo: variables Python y entidades en tiempo real")
+                            .clicked()
+                        {
+                            ws.show_live = !ws.show_live;
+                            ws.runner.set_inspecting(ws.show_live);
+                        }
+                        let perf_style = if ws.show_perf {
+                            ButtonStyle::Selected
+                        } else {
+                            ButtonStyle::Flat
+                        };
+                        if icons::button(ui, Icon::Chart, "", perf_style)
                             .on_hover_text("Rendimiento: FPS y cuánto tarda cada parte del juego (lógica, física, cada script, dibujo)")
                             .clicked()
                         {
                             ws.show_perf = !ws.show_perf;
                             ws.runner.set_profiling(ws.show_perf);
                         }
+                        if icons::button(ui, Icon::Sound, "", ButtonStyle::Flat)
+                            .on_hover_text("Estudio de sonidos 8-bit: crea efectos .wav sin salir del IDE")
+                            .clicked()
+                        {
+                            ws.audio.open_synth();
+                        }
                         if icons::button(ui, Icon::Save, "", ButtonStyle::Flat)
-                            .on_hover_text("Guardar (Ctrl+S)")
+                            .on_hover_text("Guardar todo (Ctrl+S)")
                             .clicked()
                         {
                             ws.save_current();
@@ -1854,9 +2391,9 @@ impl eframe::App for IdeApp {
             if let Some(scene) = ws.maps.run_request.take() {
                 ws.run(Some(scene), &self.api, self.checker.as_ref());
             }
-            // Mientras el juego corre, revisar a menudo si terminó.
+            // Mientras el juego corre, revisar a menudo si terminó o hay datos en vivo.
             if ws.runner.is_running() || ws.runner.task_running() {
-                ctx.request_repaint_after(Duration::from_millis(500));
+                ctx.request_repaint_after(Duration::from_millis(250));
             } else {
                 ctx.request_repaint_after(Duration::from_secs(1));
             }
@@ -1871,18 +2408,44 @@ impl eframe::App for IdeApp {
                 ws.console(ui);
                 ws.tree_panel(ui);
                 ws.perf_panel(ui);
+                ws.live_panel(ui);
+                ws.missions_panel(ui);
                 egui::CentralPanel::no_frame().show(ui, |ui| {
-                    ws.file_tabs(ui);
                     let root = ws.root.clone();
-                    match ws.tab {
-                        Tab::Code => ws.code.ui(ui, &root, &ws.files, &mut ws.status),
-                        Tab::Sprites => ws.sprites.ui(ui, &root, &ws.files, &mut ws.status),
-                        Tab::Maps => ws.maps.ui(ui, &root, &ws.files, &mut ws.status),
+                    if ws.split_view && ui.available_width() >= 760.0 {
+                        let half = (ui.available_width() * 0.5).max(320.0);
+                        egui::Panel::left("vista_dividida_mapa")
+                            .resizable(true)
+                            .default_size(half)
+                            .size_range(280.0..=(ui.available_width() - 280.0).max(300.0))
+                            .frame(egui::Frame::NONE)
+                            .show(ui, |ui| {
+                                ws.maps.ui(ui, &root, &ws.files, &mut ws.status);
+                            });
+                        egui::CentralPanel::no_frame().show(ui, |ui| {
+                            ws.code.ui(ui, &root, &ws.files, &mut ws.status);
+                        });
+                    } else {
+                        ws.file_tabs(ui);
+                        match ws.tab {
+                            Tab::Code => ws.code.ui(ui, &root, &ws.files, &mut ws.status),
+                            Tab::Sprites => ws.sprites.ui(ui, &root, &ws.files, &mut ws.status),
+                            Tab::Maps => ws.maps.ui(ui, &root, &ws.files, &mut ws.status),
+                        }
                     }
                 });
+                ws.handle_cross_tab_requests();
                 ws.dialogs(&ctx, &self.api, self.checker.as_ref());
                 ws.agent_window(&ctx);
+                let root = ws.root.clone();
+                if ws.settings.ui(&ctx, &root, &ws.files, &mut ws.status) {
+                    ws.refresh();
+                }
+                if ws.audio.synth_window(&ctx, &root, &mut ws.status).is_some() {
+                    ws.refresh();
+                }
                 ws.dropped_files(&ctx);
+                ws.status.paint_toasts(&ctx);
             }
             self.tour(&ctx);
         }

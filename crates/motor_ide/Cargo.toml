@@ -17,6 +17,7 @@ image.workspace = true
 rfd = "0.18"
 serde_json = { workspace = true, features = ["preserve_order"] }
 log.workspace = true
+motor_audio.workspace = true
 
 [dev-dependencies]
 # Pruebas de la interfaz: pulsar botones y escribir como lo haría una persona.

@@ -19,11 +19,14 @@ use eframe::egui::{
 
 use crate::api::{Api, Member, MemberKind};
 use crate::check::{Problem, Severity, SyntaxChecker, check_json, check_script};
+use crate::dnd::DragPayload;
 use crate::highlight::{
     BUILTINS, KEYWORDS, auto_indent, auto_indent_json, char_to_byte, tokenize, tokenize_json,
 };
 use crate::icons::{self, ButtonStyle, Icon};
+use crate::inspector::{self, InspectorAction, ScriptTemplateKind};
 use crate::project::{ProjectFiles, class_name, full, valid_name};
+use crate::recipes::{self, CodeHelper, HelperAction};
 use crate::status::Status;
 use crate::theme;
 
@@ -106,6 +109,12 @@ pub struct CodeTab {
     completion: Option<Completion>,
     /// Imágenes para la vista previa de los prefabs.
     previews: HashMap<String, Option<(TextureHandle, Option<SystemTime>)>>,
+    /// Panel lateral de Recetas Python y explorador de API `motor`.
+    helper: CodeHelper,
+    /// Buffer del campo de etiqueta en el inspector visual de prefabs.
+    new_tag_buf: String,
+    /// Solicitud de crear un script desde el panel visual de un prefab: `(prefab_rel, stem, kind)`.
+    pub create_script_for_prefab: Option<(String, String, ScriptTemplateKind)>,
 }
 
 fn mtime(path: &Path) -> Option<SystemTime> {
@@ -138,6 +147,34 @@ impl CodeTab {
             find: None,
             completion: None,
             previews: HashMap::new(),
+            helper: CodeHelper::default(),
+            new_tag_buf: String::new(),
+            create_script_for_prefab: None,
+        }
+    }
+
+    /// Todos los problemas detectados en los archivos abiertos (para la pestaña Problemas).
+    pub fn all_problems(&self) -> Vec<Problem> {
+        self.docs
+            .iter()
+            .flat_map(|d| d.problems.iter().cloned())
+            .collect()
+    }
+
+    /// Vincula un script recién creado a un archivo prefab abierto (`prefabs/x.json`).
+    pub fn attach_script_to_prefab(&mut self, prefab_rel: &str, spec: &str) {
+        if let Some(doc) = self.docs.iter_mut().find(|d| d.rel == prefab_rel)
+            && let Ok(mut value) = serde_json::from_str::<serde_json::Value>(&doc.text)
+            && let Some(map) = value.as_object_mut()
+        {
+            let comps = map
+                .entry("componentes")
+                .or_insert_with(|| serde_json::json!({}));
+            if let Some(comps) = comps.as_object_mut() {
+                comps.insert("script".to_owned(), serde_json::Value::String(spec.to_owned()));
+            }
+            doc.text = format!("{}\n", crate::json_fmt::to_pretty(&value));
+            doc.changed_at = Instant::now();
         }
     }
 
@@ -371,19 +408,61 @@ impl CodeTab {
     ) {
         self.check_current(ui.ctx(), root, files);
         self.find_shortcuts(ui);
-        if let Some(i) = self
+        let cur_idx = self
             .current
             .as_ref()
-            .and_then(|r| self.docs.iter().position(|d| &d.rel == r))
-            && self.docs[i].rel.starts_with("prefabs/")
-            && self.docs[i].lang == Lang::Json
-        {
+            .and_then(|r| self.docs.iter().position(|d| &d.rel == r));
+        let is_prefab = cur_idx.is_some_and(|i| {
+            self.docs[i].rel.starts_with("prefabs/") && self.docs[i].lang == Lang::Json
+        });
+        let is_python = cur_idx.is_some_and(|i| self.docs[i].lang == Lang::Python);
+
+        if is_prefab && let Some(i) = cur_idx {
             egui::Panel::right("prefab")
-                .resizable(false)
-                .exact_size(270.0)
+                .resizable(true)
+                .default_size(290.0)
+                .size_range(240.0..=400.0)
                 .show(ui, |ui| {
-                    ScrollArea::vertical().show(ui, |ui| self.prefab_panel(ui, i, root, files));
+                    ScrollArea::vertical()
+                        .show(ui, |ui| self.prefab_panel(ui, i, root, files, status));
                 });
+        } else if is_python && self.helper.open && let Some(i) = cur_idx {
+            let api = self.api.clone();
+            let mut helper_action = None;
+            egui::Panel::right("code_helper")
+                .resizable(true)
+                .default_size(290.0)
+                .size_range(230.0..=420.0)
+                .show(ui, |ui| {
+                    helper_action = self.helper.ui(ui, &api);
+                });
+            if let Some(act) = helper_action {
+                match act {
+                    HelperAction::InsertRecipe {
+                        imports,
+                        code,
+                        title,
+                    } => {
+                        let doc = &mut self.docs[i];
+                        doc.text = recipes::merge_recipe(&doc.text, imports, code);
+                        doc.changed_at = Instant::now();
+                        status.ok(format!("Insertada receta «{title}»"));
+                    }
+                    HelperAction::InsertSnippet(snip) => {
+                        let doc = &mut self.docs[i];
+                        let id = editor_id(&doc.rel);
+                        let cursor = TextEditState::load(ui.ctx(), id)
+                            .and_then(|s| s.cursor.char_range())
+                            .map_or_else(|| doc.text.chars().count(), |r| r.primary.index.0);
+                        let byte = char_to_byte(&doc.text, cursor);
+                        doc.text.insert_str(byte, &snip);
+                        doc.changed_at = Instant::now();
+                        let next = cursor + snip.chars().count();
+                        set_cursor(ui.ctx(), id, next..next);
+                        status.ok(format!("Insertado {snip}"));
+                    }
+                }
+            }
         }
 
         egui::CentralPanel::default_margins().show(ui, |ui| {
@@ -407,13 +486,13 @@ impl CodeTab {
             }
             let count = self.docs[i].problems.len();
             let problems = count > 0;
-            let list_height = (count.min(4) as f32) * 21.0 + 18.0;
+            let list_height = (count.min(4) as f32) * 24.0 + 20.0;
             let editor_height = ui.available_height() - if problems { list_height } else { 0.0 };
             ui.allocate_ui(vec2(ui.available_width(), editor_height.max(80.0)), |ui| {
                 self.editor(ui, i, root, files, status);
             });
             if problems {
-                self.problems_list(ui, i);
+                self.problems_list(ui, i, status);
             }
         });
 
@@ -450,6 +529,21 @@ impl CodeTab {
                 ui.label(RichText::new("✔ sin errores").color(theme::ok()));
             }
             ui.with_layout(egui::Layout::right_to_left(Align::Center), |ui| {
+                if doc.lang == Lang::Python {
+                    let style = if self.helper.open {
+                        ButtonStyle::Selected
+                    } else {
+                        ButtonStyle::Flat
+                    };
+                    if icons::button(ui, Icon::Sparkle, "Recetas / API", style)
+                        .on_hover_text(
+                            "Fragmentos listos de Python (movimiento, saltos, IA, UI) y buscador de la API motor",
+                        )
+                        .clicked()
+                    {
+                        self.helper.open = !self.helper.open;
+                    }
+                }
                 if icons::button(ui, Icon::Search, "Buscar", ButtonStyle::Flat)
                     .on_hover_text("Ctrl+F buscar · Ctrl+H reemplazar")
                     .clicked()
@@ -468,7 +562,7 @@ impl CodeTab {
                     toggle_comment = true;
                 }
                 ui.label(
-                    RichText::new("Ctrl+Espacio completa · F12 o Ctrl+clic: ir a la definición")
+                    RichText::new("Ctrl+Espacio completa · F12: definición")
                         .small()
                         .color(theme::dim()),
                 );
@@ -621,9 +715,10 @@ impl CodeTab {
         }
     }
 
-    fn problems_list(&mut self, ui: &mut egui::Ui, i: usize) {
+    fn problems_list(&mut self, ui: &mut egui::Ui, i: usize, status: &mut Status) {
         let doc = &mut self.docs[i];
         let mut goto = None;
+        let mut apply_fix: Option<(usize, String, String)> = None;
         egui::Frame::new()
             .fill(theme::editor())
             .corner_radius(4.0)
@@ -631,7 +726,7 @@ impl CodeTab {
             .show(ui, |ui| {
                 ScrollArea::vertical()
                     .id_salt("problemas")
-                    .max_height(80.0)
+                    .max_height(88.0)
                     .auto_shrink([false, true])
                     .show(ui, |ui| {
                         for p in &doc.problems {
@@ -648,10 +743,38 @@ impl CodeTab {
                                 if ui.link(text).on_hover_text("Ir a la línea").clicked() {
                                     goto = Some((p.line, p.column));
                                 }
+                                if let Some(qf) = &p.fix
+                                    && icons::button(
+                                        ui,
+                                        Icon::Bolt,
+                                        &qf.label,
+                                        ButtonStyle::Normal,
+                                    )
+                                    .on_hover_text("Aplica la corrección automáticamente")
+                                    .clicked()
+                                {
+                                    apply_fix = Some((
+                                        p.line,
+                                        qf.old_text.clone(),
+                                        qf.new_text.clone(),
+                                    ));
+                                }
                             });
                         }
                     });
             });
+        if let Some((line, old_text, new_text)) = apply_fix {
+            let mut lines: Vec<String> = doc.text.split('\n').map(str::to_owned).collect();
+            if let Some(target) = lines.get_mut(line.saturating_sub(1))
+                && target.contains(&old_text)
+            {
+                *target = target.replacen(&old_text, &new_text, 1);
+                doc.text = lines.join("\n");
+                doc.changed_at = Instant::now() - Duration::from_secs(1);
+                doc.checked = None;
+                status.live(format!("Corregido «{old_text}» → «{new_text}»"));
+            }
+        }
         if let Some((line, column)) = goto {
             let at = line_start_char(&doc.text, line) + column.saturating_sub(1);
             doc.reveal = Some(at..at);
@@ -785,7 +908,11 @@ impl CodeTab {
                             .accessible_name(format!("Código de {}", doc.rel));
                         let origin = output.galley_pos.to_vec2();
 
-                        // Números de línea, error del juego y problemas.
+                        // Números de línea, línea activa, error del juego y problemas.
+                        let active_line = output.cursor_range.map(|r| {
+                            let b = char_to_byte(&doc.text, r.primary.index.0);
+                            doc.text[..b].matches('\n').count() + 1
+                        });
                         let painter = ui.painter().clone();
                         let clip = ui.clip_rect();
                         let mut line = 1;
@@ -804,8 +931,22 @@ impl CodeTab {
                                         0.0,
                                         theme::error().gamma_multiply(0.18),
                                     );
+                                } else if active_line == Some(line) {
+                                    let band = Rect::from_min_max(
+                                        egui::pos2(gutter_rect.left(), y),
+                                        egui::pos2(clip.right(), row.bottom()),
+                                    );
+                                    painter.rect_filled(
+                                        band,
+                                        0.0,
+                                        theme::accent().gamma_multiply(0.055),
+                                    );
                                 }
-                                let mut number_color = theme::dim().gamma_multiply(0.7);
+                                let mut number_color = if active_line == Some(line) {
+                                    theme::accent()
+                                } else {
+                                    theme::dim().gamma_multiply(0.7)
+                                };
                                 for p in doc.problems.iter().filter(|p| p.line == line) {
                                     let color = match p.severity {
                                         Severity::Error => theme::error(),
@@ -937,6 +1078,49 @@ impl CodeTab {
                     });
                 });
         });
+
+        // Soltar sonidos, prefabs o imágenes desde el árbol inserta código listo.
+        if lang == Lang::Python
+            && let Some(payload) = egui::DragAndDrop::payload::<DragPayload>(&ctx)
+            && matches!(
+                payload.as_ref(),
+                DragPayload::Sound(_) | DragPayload::Prefab(_) | DragPayload::Image(_)
+            )
+            && let Some(pointer) = ctx.pointer_interact_pos()
+            && ui.min_rect().contains(pointer)
+        {
+            ui.painter().rect_stroke(
+                ui.min_rect(),
+                6.0,
+                Stroke::new(2.0, theme::cyan()),
+                egui::StrokeKind::Inside,
+            );
+            if ui.input(|inp| inp.pointer.any_released())
+                && let Some(dropped) = egui::DragAndDrop::take_payload::<DragPayload>(&ctx)
+            {
+                let (snippet, imp) = match dropped.as_ref() {
+                    DragPayload::Sound(rel) => (format!("Audio.play(\"{rel}\")"), Some("Audio")),
+                    DragPayload::Prefab(name) => (
+                        format!("Scene.spawn(\"{name}\", self.position)"),
+                        Some("Scene"),
+                    ),
+                    DragPayload::Image(rel) => (format!("\"{rel}\""), None),
+                    DragPayload::Script(_) => (String::new(), None),
+                };
+                if !snippet.is_empty() {
+                    let cursor = TextEditState::load(&ctx, id)
+                        .and_then(|s| s.cursor.char_range())
+                        .map_or_else(|| doc.text.chars().count(), |r| r.primary.index.0);
+                    let byte = char_to_byte(&doc.text, cursor);
+                    doc.text.insert_str(byte, &snippet);
+                    if let Some(sym) = imp {
+                        doc.text = recipes::ensure_motor_imports(&doc.text, &[sym]);
+                    }
+                    doc.changed_at = Instant::now();
+                    status.live(format!("Insertado {snippet}"));
+                }
+            }
+        }
 
         if doc.text != before {
             doc.changed_at = Instant::now();
@@ -1089,51 +1273,19 @@ impl CodeTab {
     }
 }
 
-/// Componentes del motor: nombre, para qué sirve y cómo empieza uno nuevo.
-const COMPONENTS: &[(&str, &str, &str)] = &[
-    (
-        "sprite",
-        "Cómo se ve: una imagen (o un cuadro de una hoja) o una forma de color.",
-        r##"{ "forma": "caja", "tamano": [16, 16], "color": "#5cc15a" }"##,
-    ),
-    (
-        "animador",
-        "Animaciones hechas con los cuadros de la hoja del sprite.",
-        r#"{ "animaciones": { "quieto": { "desde": 0, "cuadros": 1, "fps": 8 } } }"#,
-    ),
-    (
-        "colisionador",
-        "Su forma para chocar: caja, círculo o cápsula. Con \"sensor\": true solo detecta, no choca.",
-        r#"{ "forma": "caja", "tamano": [16, 16] }"#,
-    ),
-    (
-        "cuerpo",
-        "Física: \"dinamico\" (cae y rebota), \"fijo\" o \"cinematico\" (lo mueve un script).",
-        r#"{ "tipo": "dinamico" }"#,
-    ),
-    (
-        "personaje",
-        "Movimiento de personaje: choca y se desliza por las paredes. Se mueve con self.velocity.",
-        "{}",
-    ),
-    (
-        "etiquetas",
-        "Etiquetas para encontrarlo (Scene.find_all) o reconocerlo al chocar (has_tag).",
-        r#"["etiqueta"]"#,
-    ),
-    (
-        "script",
-        "El script de Python que lo controla: \"modulo.Clase\".",
-        r#""modulo.Clase""#,
-    ),
-];
-
 impl CodeTab {
-    /// Panel de un prefab: vista previa y componentes (con botones para añadir).
-    fn prefab_panel(&mut self, ui: &mut egui::Ui, i: usize, root: &Path, files: &ProjectFiles) {
+    /// Panel de un prefab: vista previa y editor visual de componentes.
+    fn prefab_panel(
+        &mut self,
+        ui: &mut egui::Ui,
+        i: usize,
+        root: &Path,
+        files: &ProjectFiles,
+        status: &mut Status,
+    ) {
         ui.add_space(6.0);
-        ui.heading("Prefab");
-        let value: serde_json::Value = match serde_json::from_str(&self.docs[i].text) {
+        ui.heading("Prefab (Visual)");
+        let mut value: serde_json::Value = match serde_json::from_str(&self.docs[i].text) {
             Ok(v) => v,
             Err(_) => {
                 ui.label(
@@ -1212,73 +1364,52 @@ impl CodeTab {
         }
 
         ui.add_space(4.0);
-        ui.heading("Componentes");
-        let present = value
+        let prefab_rel = self.docs[i].rel.clone();
+        let stem = prefab_rel
+            .trim_start_matches("prefabs/")
+            .trim_end_matches(".json")
+            .to_owned();
+        let mut comps = value
             .get("componentes")
             .and_then(|c| c.as_object())
             .cloned()
             .unwrap_or_default();
-        let mut add = None;
-        for (name, help, _) in COMPONENTS {
-            if present.contains_key(*name) {
-                ui.horizontal(|ui| {
-                    icons::show(ui, Icon::Check, theme::ok());
-                    ui.label(RichText::new(*name).strong());
-                });
-                ui.label(RichText::new(*help).small().color(theme::dim()));
-            }
-        }
-        for name in present.keys() {
-            if !COMPONENTS.iter().any(|(n, _, _)| n == name) {
-                ui.horizontal(|ui| {
-                    icons::show(ui, Icon::Check, theme::ok());
-                    ui.label(RichText::new(name).strong());
-                    ui.label(RichText::new("(del juego)").small().color(theme::dim()));
-                });
-            }
-        }
-        ui.add_space(6.0);
-        ui.label(RichText::new("Añadir:").small().color(theme::dim()));
-        ui.horizontal_wrapped(|ui| {
-            for (name, help, _) in COMPONENTS {
-                if !present.contains_key(*name)
-                    && ui
-                        .small_button(format!("+ {name}"))
-                        .on_hover_text(*help)
-                        .clicked()
-                {
-                    add = Some(*name);
-                }
-            }
-        });
-        if let Some(name) = add {
-            let template = COMPONENTS
-                .iter()
-                .find(|(n, _, _)| *n == name)
-                .map_or("{}", |(_, _, t)| t);
-            let mut new: serde_json::Value = serde_json::from_str(template).unwrap_or_default();
-            if name == "script"
-                && let Some(first) = files.scripts.first()
-            {
-                let module = first
-                    .trim_start_matches("scripts/")
-                    .trim_end_matches(".py")
-                    .replace('/', ".");
-                let stem = module.rsplit('.').next().unwrap_or(&module).to_owned();
-                new = serde_json::Value::String(format!("{module}.{}", class_name(&stem)));
-            }
-            let mut value = value;
+        let inherited = value
+            .get("prefab")
+            .and_then(|v| v.as_str())
+            .and_then(|base| inspector::resolve_prefab_script(root, base));
+
+        let (changed, action) = inspector::visual_components_ui(
+            ui,
+            root,
+            &mut comps,
+            inherited.as_deref(),
+            &stem,
+            files,
+            &mut self.new_tag_buf,
+        );
+        if changed {
             if let Some(map) = value.as_object_mut() {
-                let comps = map
-                    .entry("componentes")
-                    .or_insert_with(|| serde_json::json!({}));
-                if let Some(comps) = comps.as_object_mut() {
-                    comps.insert(name.to_owned(), new);
-                }
+                map.insert("componentes".to_owned(), serde_json::Value::Object(comps));
             }
             let doc = &mut self.docs[i];
             doc.text = format!("{}\n", crate::json_fmt::to_pretty(&value));
             doc.changed_at = Instant::now();
+        }
+        if let Some(act) = action {
+            match act {
+                InspectorAction::OpenScript(rel) => {
+                    if let Err(e) = self.open(root, &rel) {
+                        status.error(e);
+                    }
+                }
+                InspectorAction::CreateScript {
+                    stem,
+                    template_kind,
+                } => {
+                    self.create_script_for_prefab = Some((prefab_rel, stem, template_kind));
+                }
+            }
         }
     }
 

@@ -147,6 +147,127 @@ impl PixelImage {
         out
     }
 
+    /// Elipse entre dos esquinas (rellena o solo el borde).
+    pub fn ellipse(&mut self, a: (i32, i32), b: (i32, i32), color: Rgba, filled: bool) {
+        let (x0, x1) = (a.0.min(b.0), a.0.max(b.0));
+        let (y0, y1) = (a.1.min(b.1), a.1.max(b.1));
+        let cx = (x0 + x1) as f32 * 0.5;
+        let cy = (y0 + y1) as f32 * 0.5;
+        let rx = ((x1 - x0) as f32 * 0.5).max(0.5);
+        let ry = ((y1 - y0) as f32 * 0.5).max(0.5);
+        for y in y0..=y1 {
+            for x in x0..=x1 {
+                let dx = (x as f32 - cx) / rx;
+                let dy = (y as f32 - cy) / ry;
+                let d = dx * dx + dy * dy;
+                if filled {
+                    if d <= 1.05 {
+                        self.set(x, y, color);
+                    }
+                } else {
+                    let inner_x = (x as f32 - cx) / (rx - 1.0).max(0.1);
+                    let inner_y = (y as f32 - cy) / (ry - 1.0).max(0.1);
+                    let di = inner_x * inner_x + inner_y * inner_y;
+                    if d <= 1.08 && (rx <= 1.0 || ry <= 1.0 || di >= 0.85) {
+                        self.set(x, y, color);
+                    }
+                }
+            }
+        }
+    }
+
+    /// Pinta un bloque cuadrado de tamaño `brush` centrado en `(x, y)`.
+    pub fn stamp(&mut self, x: i32, y: i32, brush: i32, color: Rgba) {
+        let b = brush.clamp(1, 8);
+        let half = b / 2;
+        for dy in 0..b {
+            for dx in 0..b {
+                self.set(x + dx - half, y + dy - half, color);
+            }
+        }
+    }
+
+    /// Voltea la imagen horizontalmente (o solo un cuadro si se indica).
+    pub fn flip_h(&mut self, region: Option<(u32, u32, u32, u32)>) {
+        let (rx, ry, rw, rh) = region.unwrap_or((0, 0, self.width, self.height));
+        for y in ry..(ry + rh).min(self.height) {
+            for x in 0..(rw / 2) {
+                let x0 = rx + x;
+                let x1 = rx + rw - 1 - x;
+                if x1 < self.width {
+                    let a = self.get(x0 as i32, y as i32).unwrap_or(TRANSPARENT);
+                    let b = self.get(x1 as i32, y as i32).unwrap_or(TRANSPARENT);
+                    self.set(x0 as i32, y as i32, b);
+                    self.set(x1 as i32, y as i32, a);
+                }
+            }
+        }
+    }
+
+    /// Voltea la imagen verticalmente (o solo un cuadro si se indica).
+    pub fn flip_v(&mut self, region: Option<(u32, u32, u32, u32)>) {
+        let (rx, ry, rw, rh) = region.unwrap_or((0, 0, self.width, self.height));
+        for y in 0..(rh / 2) {
+            let y0 = ry + y;
+            let y1 = ry + rh - 1 - y;
+            if y1 < self.height {
+                for x in rx..(rx + rw).min(self.width) {
+                    let a = self.get(x as i32, y0 as i32).unwrap_or(TRANSPARENT);
+                    let b = self.get(x as i32, y1 as i32).unwrap_or(TRANSPARENT);
+                    self.set(x as i32, y0 as i32, b);
+                    self.set(x as i32, y1 as i32, a);
+                }
+            }
+        }
+    }
+
+    /// Añade un fotograma nuevo (vacío o duplicando el fotograma `copy_from`) a
+    /// la derecha de una tira horizontal de fotogramas de ancho `fw`.
+    pub fn append_frame(&self, fw: u32, copy_from: Option<usize>) -> Self {
+        let fw = fw.max(1);
+        let old_frames = (self.width / fw).max(1);
+        let mut out = self.resized(self.width + fw, self.height);
+        if let Some(src_idx) = copy_from
+            && src_idx < old_frames as usize
+        {
+            let sx0 = src_idx as u32 * fw;
+            let dx0 = self.width;
+            for y in 0..self.height as i32 {
+                for x in 0..fw as i32 {
+                    if let Some(c) = self.get(sx0 as i32 + x, y) {
+                        out.set(dx0 as i32 + x, y, c);
+                    }
+                }
+            }
+        }
+        out
+    }
+
+    /// Borra el fotograma `index` de una tira horizontal (si hay más de 1).
+    pub fn remove_frame(&self, fw: u32, index: usize) -> Option<Self> {
+        let fw = fw.max(1);
+        let frames = (self.width / fw) as usize;
+        if frames <= 1 || index >= frames {
+            return None;
+        }
+        let mut out = Self::new(self.width - fw, self.height);
+        let mut dst_f = 0usize;
+        for f in 0..frames {
+            if f == index {
+                continue;
+            }
+            for y in 0..self.height as i32 {
+                for x in 0..fw as i32 {
+                    if let Some(c) = self.get(f as i32 * fw as i32 + x, y) {
+                        out.set(dst_f as i32 * fw as i32 + x, y, c);
+                    }
+                }
+            }
+            dst_f += 1;
+        }
+        Some(out)
+    }
+
     /// Colores distintos usados en la imagen (sin el transparente), en orden de aparición.
     pub fn used_colors(&self, max: usize) -> Vec<Rgba> {
         let mut out: Vec<Rgba> = Vec::new();
@@ -225,5 +346,25 @@ mod tests {
         img.set(2, 1, [10, 20, 30, 128]);
         img.save(&path).unwrap();
         assert_eq!(PixelImage::load(&path).unwrap(), img);
+    }
+
+    #[test]
+    fn elipse_espejo_y_cuadros() {
+        let mut img = PixelImage::new(8, 8);
+        img.ellipse((1, 1), (6, 6), R, true);
+        assert!(count(&img, R) > 12);
+
+        let mut f = PixelImage::new(4, 2);
+        f.set(0, 0, R);
+        f.flip_h(None);
+        assert_eq!(f.get(3, 0), Some(R));
+        f.flip_v(None);
+        assert_eq!(f.get(3, 1), Some(R));
+
+        let doubled = f.append_frame(4, Some(0));
+        assert_eq!((doubled.width, doubled.height), (8, 2));
+        assert_eq!(doubled.get(7, 1), Some(R));
+        let back = doubled.remove_frame(4, 1).unwrap();
+        assert_eq!(back, f);
     }
 }

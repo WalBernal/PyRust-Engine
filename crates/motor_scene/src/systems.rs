@@ -198,6 +198,43 @@ pub fn draw_tilemaps(world: &World, draw: &mut DrawList, view: Rect) {
     }
 }
 
+/// Dibuja contornos de depuración para los colisionadores y sensores (`F2`).
+pub fn draw_debug_colliders(world: &World, draw: &mut DrawList) {
+    use crate::physics::{CharacterController, Collider, Shape};
+    use motor_core::Color;
+    use motor_core::math::vec2;
+
+    let prev_layer = draw.layer();
+    draw.set_layer(i32::MAX - 50);
+    for (entity, global, col) in world
+        .query::<(Entity, &GlobalTransform, &Collider)>()
+        .iter()
+    {
+        let center = global.0.position + col.offset;
+        let is_char = world.satisfies::<&CharacterController>(entity);
+        let color = if col.sensor {
+            Color::srgb_u8(255, 209, 102) // ámbar: sensor
+        } else if is_char {
+            Color::srgb_u8(58, 209, 224) // cian: personaje
+        } else {
+            Color::srgb_u8(125, 224, 142) // verde: colisionador sólido
+        };
+        match col.shape {
+            Shape::Box { size } => {
+                draw.rect_outline(center, size, 1.0, color);
+            }
+            Shape::Circle { radius } => {
+                draw.rect_outline(center, vec2(radius * 2.0, radius * 2.0), 1.0, color);
+                draw.circle(center, radius, color.with_alpha(0.22));
+            }
+            Shape::Capsule { height, radius } => {
+                draw.rect_outline(center, vec2(radius * 2.0, height), 1.0, color);
+            }
+        }
+    }
+    draw.set_layer(prev_layer);
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

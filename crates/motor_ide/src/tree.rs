@@ -176,6 +176,7 @@ impl ProjectTree {
         let is_selected = selected == Some(node.rel.as_str());
         let is_dirty = dirty.contains(&node.rel);
         let is_start = node.rel == start_scene;
+        let payload = drag_payload_for(&node.rel);
         let response = ui
             .horizontal(|ui| {
                 ui.spacing_mut().item_spacing.x = 5.0;
@@ -184,7 +185,13 @@ impl ProjectTree {
                 if is_dirty {
                     text = text.italics();
                 }
-                let r = ui.selectable_label(is_selected, text);
+                let r = ui.add(
+                    egui::Button::selectable(is_selected, text).sense(if payload.is_some() {
+                        egui::Sense::click_and_drag()
+                    } else {
+                        egui::Sense::click()
+                    }),
+                );
                 if is_dirty {
                     ui.label(RichText::new("●").color(theme::warning()))
                         .on_hover_text("sin guardar");
@@ -196,6 +203,14 @@ impl ProjectTree {
                 r
             })
             .inner;
+        if let Some(payload) = payload {
+            if response.drag_started() {
+                egui::DragAndDrop::set_payload(ui.ctx(), payload.clone());
+            }
+            if response.dragged() {
+                crate::dnd::paint_drag_pill(ui.ctx(), &payload);
+            }
+        }
         let response = if node.rel.ends_with(".png") {
             response.on_hover_ui(|ui| self.preview(ui, root, &node.rel))
         } else {
@@ -210,7 +225,7 @@ impl ProjectTree {
                 ui.close();
             }
             if node.rel.starts_with("escenas/") && node.rel.ends_with(".json") {
-                if ui.button("▶ Probar esta escena").clicked() {
+                if ui.button("Probar esta escena").clicked() {
                     *action = Some(TreeAction::RunScene(node.rel.clone()));
                     ui.close();
                 }
@@ -266,6 +281,25 @@ fn new_label(dir: &str) -> Option<&'static str> {
         Some("escenas") => Some("Nueva escena…"),
         Some("prefabs") => Some("Nuevo prefab…"),
         _ => None,
+    }
+}
+
+fn drag_payload_for(rel: &str) -> Option<crate::dnd::DragPayload> {
+    let lower = rel.to_lowercase();
+    if lower.starts_with("prefabs/") && lower.ends_with(".json") {
+        let name = rel
+            .trim_start_matches("prefabs/")
+            .trim_end_matches(".json")
+            .to_owned();
+        Some(crate::dnd::DragPayload::Prefab(name))
+    } else if lower.ends_with(".png") {
+        Some(crate::dnd::DragPayload::Image(rel.to_owned()))
+    } else if lower.ends_with(".py") {
+        Some(crate::dnd::DragPayload::Script(rel.to_owned()))
+    } else if lower.ends_with(".wav") || lower.ends_with(".ogg") {
+        Some(crate::dnd::DragPayload::Sound(rel.to_owned()))
+    } else {
+        None
     }
 }
 

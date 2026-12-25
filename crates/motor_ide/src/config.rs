@@ -10,7 +10,7 @@ use serde_json::{Value, json};
 const MAX_RECENT: usize = 10;
 
 /// Preferencias del IDE.
-#[derive(Debug, Clone, PartialEq, Default)]
+#[derive(Debug, Clone, PartialEq)]
 pub struct Config {
     /// Proyectos abiertos hace poco (el primero, el último).
     pub recent: Vec<PathBuf>,
@@ -20,8 +20,23 @@ pub struct Config {
     pub tour_done: bool,
     /// Carpeta donde se crean los proyectos nuevos (la última elegida).
     pub projects_dir: Option<PathBuf>,
+    /// Tamaño de fuente del editor de código (`Ctrl+` / `Ctrl-`).
+    pub code_size: f32,
     /// Dónde se guarda (`None` = no se guarda, en las pruebas).
     path: Option<PathBuf>,
+}
+
+impl Default for Config {
+    fn default() -> Self {
+        Self {
+            recent: Vec::new(),
+            light: false,
+            tour_done: false,
+            projects_dir: None,
+            code_size: 15.0,
+            path: None,
+        }
+    }
 }
 
 /// Archivo de configuración del usuario.
@@ -65,6 +80,10 @@ impl Config {
                 .get("carpeta_proyectos")
                 .and_then(Value::as_str)
                 .map(PathBuf::from),
+            code_size: value
+                .get("tamano_codigo")
+                .and_then(Value::as_f64)
+                .map_or(15.0, |v| (v as f32).clamp(10.0, 28.0)),
             path,
         }
     }
@@ -79,6 +98,7 @@ impl Config {
             "tema": if self.light { "claro" } else { "oscuro" },
             "guia_vista": self.tour_done,
             "carpeta_proyectos": self.projects_dir.as_ref().map(|p| p.to_string_lossy()),
+            "tamano_codigo": self.code_size,
         });
         if let Some(dir) = path.parent() {
             let _ = std::fs::create_dir_all(dir);

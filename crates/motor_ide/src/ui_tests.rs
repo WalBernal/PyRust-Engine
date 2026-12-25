@@ -327,3 +327,45 @@ fn la_bienvenida_ofrece_los_ejemplos_del_paquete() {
     assert!(config.contains("mazmorra"), "{config}");
     let _ = std::fs::remove_dir_all(dir);
 }
+
+#[test]
+fn correccion_rapida_en_codigo() {
+    let dir = temp("quickfix");
+    let root = dir.join("juego");
+    write(&root, "proyecto.json", r#"{ "titulo": "Prueba" }"#);
+    write(
+        &root,
+        "scripts/a.py",
+        "from motor import Input\nd = Input.vectr()\n",
+    );
+    let mut h = harness(options(&dir, Some(root.clone()), Some("scripts/a.py")));
+    wait_check(&mut h);
+    h.get_by_label_contains("Corregir → vector").click();
+    h.run_steps(2);
+    assert_eq!(
+        h.get_by_role(Role::MultilineTextInput).value().as_deref(),
+        Some("from motor import Input\nd = Input.vector()\n")
+    );
+    let _ = std::fs::remove_dir_all(dir);
+}
+
+#[test]
+fn escena_libre_sin_tilemap() {
+    let dir = temp("escena_libre");
+    let root = dir.join("juego");
+    write(
+        &root,
+        "proyecto.json",
+        r#"{ "titulo": "Prueba", "escena": "escenas/menu.json" }"#,
+    );
+    write(
+        &root,
+        "escenas/menu.json",
+        r##"{ "nombre": "Menú", "fondo": "#10121a", "entidades": [{ "nombre": "titulo", "posicion": [40, 20] }] }"##,
+    );
+    let mut h = harness(options(&dir, Some(root.clone()), Some("escenas/menu.json")));
+    h.run_steps(2);
+    h.get_by_label("escena libre");
+    h.get_by_label("titulo");
+    let _ = std::fs::remove_dir_all(dir);
+}

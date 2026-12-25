@@ -338,6 +338,17 @@ impl<G: Game> App<G> {
 
         // 3 y 4. Lógica y lista de dibujo
         self.apply_control();
+        if self.ctx.input.key_pressed(winit::keyboard::KeyCode::F2) {
+            self.ctx.debug_hitboxes = !self.ctx.debug_hitboxes;
+            log::info!(
+                "F2: hitboxes {}",
+                if self.ctx.debug_hitboxes {
+                    "visibles"
+                } else {
+                    "ocultas"
+                }
+            );
+        }
         if self.ctx.input.key_pressed(winit::keyboard::KeyCode::F3) {
             let show = !self.ctx.show_stats();
             self.ctx.set_show_stats(show);
@@ -415,7 +426,7 @@ fn spawn_control_reader() -> std::sync::mpsc::Receiver<String> {
     rx
 }
 
-/// Aplica una orden del IDE: `pausa`, `seguir`, `paso`, `perfil` o `perfil no`.
+/// Aplica una orden del IDE: `pausa`, `seguir`, `paso`, `perfil`, `debug` o `inspeccionar`.
 pub(crate) fn apply_command(ctx: &mut Context, command: &str) {
     match command {
         "perfil" => {
@@ -425,6 +436,18 @@ pub(crate) fn apply_command(ctx: &mut Context, command: &str) {
         "perfil no" => {
             ctx.profile_stream = false;
             ctx.sync_profiler();
+        }
+        "debug" => {
+            ctx.debug_hitboxes = true;
+        }
+        "debug no" => {
+            ctx.debug_hitboxes = false;
+        }
+        "inspeccionar" => {
+            ctx.inspect_stream = true;
+        }
+        "inspeccionar no" => {
+            ctx.inspect_stream = false;
         }
         "pausa" => {
             ctx.debug_paused = true;
@@ -522,6 +545,9 @@ fn simulate<G: Game>(ctx: &mut Context, game: &mut G, timestep: &mut FixedTimest
         {
             let _z = profile::zone("sprites");
             systems::draw_sprites(&ctx.world, &mut ctx.draw, view);
+        }
+        if ctx.debug_hitboxes {
+            systems::draw_debug_colliders(&ctx.world, &mut ctx.draw);
         }
         ctx.draw.set_space(space);
         ctx.draw.set_layer(layer);

@@ -49,6 +49,10 @@ pub struct Context {
     pub debug_paused: bool,
     /// Estando en la pausa del depurador, avanzar un solo paso (se apaga sola).
     pub debug_step: bool,
+    /// Dibujar colisionadores y sensores encima del juego (`F2` o botón del IDE).
+    pub debug_hitboxes: bool,
+    /// El IDE pidió ver las entidades y variables en vivo (orden `inspeccionar`).
+    pub inspect_stream: bool,
 
     pub(crate) renderer: Option<Renderer>,
     pub(crate) fps: FpsCounter,
@@ -91,6 +95,8 @@ impl Context {
             paused: false,
             debug_paused: false,
             debug_step: false,
+            debug_hitboxes: false,
+            inspect_stream: false,
             renderer: None,
             fps: FpsCounter::default(),
             window_size: (0, 0),

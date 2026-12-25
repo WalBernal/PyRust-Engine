@@ -9,6 +9,7 @@ use std::path::{Path, PathBuf};
 use std::process::{Child, ChildStdin, Command, Stdio};
 use std::sync::{Arc, Mutex};
 
+use crate::live::{self, LiveState};
 use crate::perf::{self, Perf, Sample};
 
 /// Tipo de línea de la consola (decide su color).
@@ -44,6 +45,8 @@ struct Shared {
     lines: Vec<ConsoleLine>,
     /// Informes de rendimiento del juego (no van a la consola).
     perf: Perf,
+    /// Fotografías del inspector en vivo (`@motor-estado`).
+    live: LiveState,
     /// La última línea fue un error: las siguientes con sangría también lo son.
     in_error: bool,
 }
@@ -57,6 +60,10 @@ pub struct GameRunner {
     paused: bool,
     /// ¿Se le pide al juego que mida su rendimiento?
     profiling: bool,
+    /// ¿Se le pide al juego que envíe estado de entidades (`@motor-estado`)?
+    inspecting: bool,
+    /// ¿Hitboxes visibles en el juego (`F2` / `debug`)?
+    debug_hitboxes: bool,
     /// Otra orden de `motor` en marcha (como `export`).
     task: Option<Child>,
     shared: Arc<Mutex<Shared>>,
@@ -84,6 +91,8 @@ impl GameRunner {
             control: None,
             paused: false,
             profiling: false,
+            inspecting: false,
+            debug_hitboxes: false,
             task: None,
             shared: Arc::default(),
             repaint: Arc::new(|| {}),
@@ -131,9 +140,19 @@ impl GameRunner {
         self.control = child.stdin.take();
         self.paused = false;
         self.child = Some(child);
-        self.lock().perf = Perf::default();
+        {
+            let mut s = self.lock();
+            s.perf = Perf::default();
+            s.live.clear();
+        }
         if self.profiling {
             self.send("perfil");
+        }
+        if self.inspecting {
+            self.send("inspeccionar");
+        }
+        if self.debug_hitboxes {
+            self.send("debug");
         }
         Ok(())
     }
@@ -206,9 +225,35 @@ impl GameRunner {
         }
     }
 
+    /// Pide al juego que envíe fotografías de sus entidades y variables en vivo.
+    pub fn set_inspecting(&mut self, on: bool) {
+        if on != self.inspecting {
+            self.inspecting = on;
+            self.send(if on { "inspeccionar" } else { "inspeccionar no" });
+        }
+    }
+
+    /// Muestra u oculta los contornos de hitboxes en el juego en marcha (`F2`).
+    pub fn set_debug_hitboxes(&mut self, on: bool) {
+        if on != self.debug_hitboxes {
+            self.debug_hitboxes = on;
+            self.send(if on { "debug" } else { "debug no" });
+        }
+    }
+
+    /// ¿Está activado el overlay de hitboxes en el juego?
+    pub fn debug_hitboxes(&self) -> bool {
+        self.debug_hitboxes
+    }
+
     /// Copia de los informes de rendimiento recibidos.
     pub fn perf(&self) -> Perf {
         self.lock().perf.clone()
+    }
+
+    /// Copia del estado de entidades del inspector en vivo.
+    pub fn live(&self) -> LiveState {
+        self.lock().live.clone()
     }
 
     fn lock(&self) -> std::sync::MutexGuard<'_, Shared> {
@@ -319,6 +364,18 @@ fn spawn_reader(
                         .unwrap_or_else(|e| e.into_inner())
                         .perf
                         .push(sample);
+                    repaint();
+                }
+                buf.clear();
+                continue;
+            }
+            if raw.starts_with(live::PREFIX) {
+                if shared
+                    .lock()
+                    .unwrap_or_else(|e| e.into_inner())
+                    .live
+                    .parse_and_update(raw)
+                {
                     repaint();
                 }
                 buf.clear();

@@ -470,6 +470,8 @@ pub struct PythonGame {
     /// Posición "suave" de la cámara al seguir (antes de ajustarla a píxeles).
     camera_smooth: Option<Vec2>,
     background: Color,
+    /// Última vez que se envió una fotografía `@motor-estado` al IDE.
+    last_inspect: Option<std::time::Instant>,
 }
 
 impl PythonGame {
@@ -486,6 +488,7 @@ impl PythonGame {
             scene_ok: false,
             camera_smooth: None,
             background,
+            last_inspect: None,
         }
     }
 
@@ -789,9 +792,48 @@ impl Game for PythonGame {
         }
         self.follow_camera(ctx);
         ctx.paused = self.error.is_some() || shared(|s| s.user_paused);
+        self.emit_inspect(ctx);
     }
 
     fn render(&mut self, ctx: &mut Context, _alpha: f32) {
         self.draw_error(ctx);
+    }
+}
+
+impl PythonGame {
+    fn emit_inspect(&mut self, ctx: &Context) {
+        if !ctx.inspect_stream {
+            self.last_inspect = None;
+            return;
+        }
+        let due = ctx.debug_step
+            || self
+                .last_inspect
+                .is_none_or(|t| t.elapsed() >= std::time::Duration::from_millis(250));
+        if !due {
+            return;
+        }
+        self.last_inspect = Some(std::time::Instant::now());
+        let list: Vec<Value> = crate::inspect::entities(ctx)
+            .into_iter()
+            .map(|e| {
+                serde_json::json!({
+                    "id": e.id,
+                    "nombre": e.name,
+                    "etiquetas": e.tags,
+                    "posicion": e.position,
+                    "rotacion": e.rotation,
+                    "script": e.script,
+                    "campos": e.fields,
+                })
+            })
+            .collect();
+        if let Ok(json) = serde_json::to_string(&list) {
+            use std::io::Write;
+            let mut out = std::io::stdout().lock();
+            let _ = out
+                .write_all(format!("@motor-estado {json}\n").as_bytes())
+                .and_then(|()| out.flush());
+        }
     }
 }

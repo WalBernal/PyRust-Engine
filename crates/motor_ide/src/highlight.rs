@@ -70,7 +70,7 @@ pub const BUILTINS: &[&str] = &[
 /// Nombres del módulo `motor` (se resaltan para que el alumno vea qué viene del motor).
 pub const MOTOR: &[&str] = &[
     "Script", "Vec2", "Entity", "Input", "Key", "Mouse", "Draw", "Camera", "Scene", "Time",
-    "Audio", "Game", "motor",
+    "Audio", "Game", "UI", "Save", "motor",
 ];
 
 /// Divide `text` en trozos con su tipo. Los trozos cubren todo el texto, en orden.

@@ -1,18 +1,21 @@
-//! Pestaña de mapas: pintar el tilemap de una escena con su leyenda.
+//! Pestaña de mapas y escenas: pintar el tilemap, arrastrar y soltar prefabs
+//! con vista previa fantasma, gizmos de colisión/cámara e inspector visual
+//! conectado directamente al código Python.
 
 use std::collections::HashMap;
 use std::path::Path;
-use std::time::SystemTime;
+use std::time::{Instant, SystemTime};
 
 use eframe::egui::{
-    self, Align2, Color32, ColorImage, FontId, Id, Pos2, Rect, RichText, ScrollArea, Sense, Stroke,
-    TextureHandle, TextureOptions, pos2, vec2,
+    self, Align2, Color32, ColorImage, CornerRadius, FontId, Id, Pos2, Rect, RichText, ScrollArea,
+    Sense, Stroke, TextureHandle, TextureOptions, pos2, vec2,
 };
+use serde_json::{Map, Value, json};
 
-use serde_json::{Value, json};
-
+use crate::dnd::DragPayload;
 use crate::history::History;
-use crate::icons::{self, Icon};
+use crate::icons::{self, ButtonStyle, Icon};
+use crate::inspector::{self, InspectorAction, ScriptTemplateKind};
 use crate::json_fmt;
 use crate::pixels::PixelImage;
 use crate::project::{self, PrefabLook, ProjectFiles, full, valid_name};
@@ -20,13 +23,33 @@ use crate::status::Status;
 use crate::theme;
 use crate::tilemap::{EMPTY, LegendEntry, SceneDoc};
 
+/// Acción de código solicitada desde el editor de escenas (doble clic o inspector).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum MapScriptRequest {
+    /// Abrir un archivo `.py` existente en la pestaña Código.
+    Open(String),
+    /// Crear un script nuevo y vincularlo a la entidad seleccionada (o a su prefab).
+    CreateForEntity {
+        /// Escena donde vive la entidad.
+        scene_rel: String,
+        /// Índice de la entidad en `entidades`.
+        entity_index: usize,
+        /// Nombre sugerido para el archivo `.py`.
+        stem: String,
+        /// Plantilla contextual.
+        template_kind: ScriptTemplateKind,
+    },
+}
+
 /// Herramienta del editor de mapas.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 enum MapTool {
     Brush,
+    Rect,
     Fill,
     Eraser,
-    /// Seleccionar y mover las entidades sueltas.
+    Picker,
+    /// Seleccionar, arrastrar y editar entidades/objetos.
     Select,
 }
 
@@ -36,6 +59,7 @@ struct MapDoc {
     saved: SceneDoc,
     history: History<SceneDoc>,
     stroke: Option<SceneDoc>,
+    rect_start: Option<(usize, usize)>,
     mtime: Option<SystemTime>,
     zoom: Option<f32>,
 }
@@ -60,28 +84,61 @@ struct Tex {
     mtime: Option<SystemTime>,
 }
 
-/// Estado de la pestaña de mapas.
+/// Destello breve en el lienzo al soltar un objeto por Drag & Drop.
+struct DropPulse {
+    world_pos: [f32; 2],
+    at: Instant,
+}
+
+/// Celda de la leyenda que crea un prefab (seleccionada para inspección rápida).
+#[derive(Debug, Clone)]
+struct SelectedLegendCell {
+    col: usize,
+    row: usize,
+    key: char,
+    prefab: String,
+}
+
+/// Estado de la pestaña de mapas y escenas.
 pub struct MapTab {
     docs: Vec<MapDoc>,
     current: Option<String>,
     selected: char,
     tool: MapTool,
     show_grid: bool,
+    show_hitboxes: bool,
+    show_camera: bool,
+    show_labels: bool,
     textures: HashMap<String, Option<Tex>>,
     looks: HashMap<String, PrefabLook>,
+    prefab_json_cache: HashMap<String, Option<Value>>,
     new_scene: Option<NewScene>,
     resize: Option<[usize; 2]>,
     /// Escena que el usuario quiere probar (la recoge la aplicación).
     pub run_request: Option<String>,
-    /// Entidad suelta seleccionada (índice en entidades).
+    /// Petición de abrir o crear un script Python desde un objeto del mapa.
+    pub script_request: Option<MapScriptRequest>,
+    /// Petición de abrir el diálogo «Nuevo prefab».
+    pub new_prefab_request: bool,
+    /// Entidad suelta seleccionada (índice en `entidades`).
     entity: Option<usize>,
-    /// Arrastrando una entidad: (índice, distancia del puntero a su centro).
+    /// Celda de leyenda con prefab seleccionada (cuando se hace clic sobre ella).
+    legend_cell: Option<SelectedLegendCell>,
+    /// Arrastrando una entidad: `(índice, distancia del puntero a su centro)`.
     dragging: Option<(usize, egui::Vec2)>,
-    /// Texto de los componentes de la entidad seleccionada.
+    /// Texto de los componentes de la entidad seleccionada (sección JSON avanzado).
     comp_text: String,
-    /// Para qué entidad (escena, índice, huella) es comp_text.
+    /// Para qué entidad `(escena, índice, huella)` es `comp_text`.
     comp_for: Option<(String, usize, String)>,
     comp_error: Option<String>,
+    /// Buffer del campo «nueva etiqueta» en el inspector visual.
+    new_tag_buf: String,
+    /// Animación visual al soltar un prefab en el lienzo.
+    drop_pulse: Option<DropPulse>,
+    /// Última posición del ratón en el lienzo (para la píldora HUD de coordenadas).
+    hover_coords: Option<(usize, usize, [f32; 2])>,
+    /// Tamaño virtual de cámara leído de `proyecto.json` (para el gizmo de cámara).
+    camera_preview_size: [f32; 2],
 }
 
 impl Default for MapTab {
@@ -92,16 +149,27 @@ impl Default for MapTab {
             selected: '#',
             tool: MapTool::Brush,
             show_grid: true,
+            show_hitboxes: false,
+            show_camera: false,
+            show_labels: true,
             textures: HashMap::new(),
             looks: HashMap::new(),
+            prefab_json_cache: HashMap::new(),
             new_scene: None,
             resize: None,
             run_request: None,
+            script_request: None,
+            new_prefab_request: false,
             entity: None,
+            legend_cell: None,
             dragging: None,
             comp_text: String::new(),
             comp_for: None,
             comp_error: None,
+            new_tag_buf: String::new(),
+            drop_pulse: None,
+            hover_coords: None,
+            camera_preview_size: [320.0, 180.0],
         }
     }
 }
@@ -117,12 +185,44 @@ fn read_scene(root: &Path, rel: &str) -> Result<SceneDoc, String> {
     SceneDoc::from_value(value).map_err(|e| format!("{rel}: {e}"))
 }
 
+fn read_camera_preview_size(root: &Path) -> [f32; 2] {
+    let Ok(text) = std::fs::read_to_string(root.join("proyecto.json")) else {
+        return [320.0, 180.0];
+    };
+    let Ok(val) = serde_json::from_str::<Value>(&text) else {
+        return [320.0, 180.0];
+    };
+    let win = val
+        .get("ventana")
+        .and_then(Value::as_array)
+        .and_then(|a| Some([a.first()?.as_f64()? as f32, a.get(1)?.as_f64()? as f32]))
+        .unwrap_or([1280.0, 720.0]);
+    let aspect = (win[0] / win[1].max(1.0)).clamp(0.5, 3.0);
+    if let Some(cam) = val.get("camara").and_then(Value::as_object) {
+        if let Some(h) = cam.get("alto").and_then(Value::as_f64) {
+            return [h as f32 * aspect, h as f32];
+        }
+        if let Some(fit) = cam.get("ajustar").and_then(Value::as_array)
+            && let (Some(w), Some(h)) = (
+                fit.first().and_then(Value::as_f64),
+                fit.get(1).and_then(Value::as_f64),
+            )
+        {
+            return [w as f32, h as f32];
+        }
+    }
+    win
+}
+
 impl MapTab {
     /// Abre (o pasa a) una escena.
     pub fn open(&mut self, root: &Path, rel: &str) -> Result<(), String> {
+        self.camera_preview_size = read_camera_preview_size(root);
         if !self.docs.iter().any(|d| d.rel == rel) {
             let doc = read_scene(root, rel)?;
-            if let Some(first) = doc.legend.first() {
+            if !doc.has_tilemap {
+                self.tool = MapTool::Select;
+            } else if let Some(first) = doc.legend.first() {
                 self.selected = first.key;
             }
             self.docs.push(MapDoc {
@@ -131,6 +231,7 @@ impl MapTab {
                 doc,
                 history: History::new(200),
                 stroke: None,
+                rect_start: None,
                 mtime: mtime(&full(root, rel)),
                 zoom: None,
             });
@@ -146,6 +247,22 @@ impl MapTab {
             .filter(|d| d.dirty())
             .map(|d| d.rel.clone())
             .collect()
+    }
+
+    /// Vincula un script recién creado a una entidad de `scene_rel`.
+    pub fn attach_script_to_entity(&mut self, scene_rel: &str, entity_index: usize, spec: &str) {
+        if let Some(d) = self.docs.iter_mut().find(|d| d.rel == scene_rel) {
+            let before = d.doc.clone();
+            if let Some(e) = d.doc.entity_mut(entity_index) {
+                let comps = e
+                    .entry("componentes")
+                    .or_insert_with(|| Value::Object(Map::new()));
+                if let Some(map) = comps.as_object_mut() {
+                    map.insert("script".into(), Value::String(spec.to_owned()));
+                }
+            }
+            d.history.record(before, &d.doc);
+        }
     }
 
     fn save(&mut self, root: &Path, rel: &str) -> Result<String, String> {
@@ -195,6 +312,7 @@ impl MapTab {
 
     /// Recarga escenas e imágenes modificadas fuera de esta pestaña.
     pub fn reload_changed(&mut self, root: &Path) {
+        self.camera_preview_size = read_camera_preview_size(root);
         for d in &mut self.docs {
             let now = mtime(&full(root, &d.rel));
             if now != d.mtime && !d.dirty() && d.stroke.is_none() {
@@ -210,6 +328,7 @@ impl MapTab {
             None => false,
         });
         self.looks.clear();
+        self.prefab_json_cache.clear();
     }
 
     fn texture(
@@ -241,6 +360,17 @@ impl MapTab {
             .clone()
     }
 
+    fn prefab_json(&mut self, root: &Path, prefab: &str) -> Option<Value> {
+        self.prefab_json_cache
+            .entry(prefab.to_owned())
+            .or_insert_with(|| {
+                std::fs::read_to_string(full(root, &format!("prefabs/{prefab}.json")))
+                    .ok()
+                    .and_then(|t| serde_json::from_str::<Value>(&t).ok())
+            })
+            .clone()
+    }
+
     fn create_scene(&mut self, root: &Path, new: &NewScene) -> Result<String, String> {
         let name = new.name.trim();
         if !valid_name(name) {
@@ -261,7 +391,7 @@ impl MapTab {
         Ok(format!("Creada {rel}"))
     }
 
-    /// Abre el diálogo "Nueva escena".
+    /// Abre el diálogo «Nueva escena».
     pub fn ask_new_scene(&mut self, files: &ProjectFiles) {
         let image = files
             .images
@@ -305,6 +435,7 @@ impl MapTab {
             .map(|d| (d.rel.clone(), d.dirty()))
             .collect()
     }
+
     /// Cambia la ruta de una escena abierta (tras renombrarla).
     pub fn renamed(&mut self, from: &str, to: &str) {
         for doc in &mut self.docs {
@@ -317,7 +448,7 @@ impl MapTab {
         }
     }
 
-    /// Dibuja la pestaña.
+    /// Dibuja la pestaña de escenas/mapas (sin panel izquierdo duplicado: más lienzo).
     pub fn ui(
         &mut self,
         ui: &mut egui::Ui,
@@ -326,13 +457,6 @@ impl MapTab {
         status: &mut Status,
     ) {
         let ctx = ui.ctx().clone();
-        egui::Panel::left("map_files")
-            .resizable(true)
-            .default_size(230.0)
-            .show(ui, |ui| {
-                ScrollArea::vertical().show(ui, |ui| self.left_panel(ui, root, files, status));
-            });
-
         let idx = self
             .current
             .as_ref()
@@ -340,126 +464,152 @@ impl MapTab {
 
         if let Some(i) = idx {
             egui::Panel::right("map_legend")
-                .resizable(false)
-                .exact_size(280.0)
+                .resizable(true)
+                .default_size(295.0)
+                .size_range(250.0..=420.0)
                 .show(ui, |ui| {
                     ScrollArea::vertical()
-                        .show(ui, |ui| self.legend_panel(ui, i, root, files, status));
+                        .show(ui, |ui| self.right_panel(ui, i, root, files, status));
                 });
         }
 
         egui::CentralPanel::default_margins().show(ui, |ui| {
             let Some(i) = idx else {
                 ui.centered_and_justified(|ui| {
-                    ui.label(
-                        RichText::new("Elige una escena a la izquierda o crea una nueva.")
-                            .color(theme::dim()),
-                    );
+                    ui.vertical_centered(|ui| {
+                        ui.label(
+                            RichText::new("Elige una escena a la izquierda o crea una nueva.")
+                                .color(theme::dim()),
+                        );
+                        ui.add_space(8.0);
+                        if icons::button(
+                            ui,
+                            Icon::Plus,
+                            "Nueva escena",
+                            ButtonStyle::Primary(theme::accent()),
+                        )
+                        .clicked()
+                        {
+                            self.ask_new_scene(files);
+                        }
+                    });
                 });
                 return;
             };
             self.shortcuts(ui, i);
-            let d = &self.docs[i];
-            ui.horizontal(|ui| {
-                ui.label(RichText::new(&d.rel).strong());
-                ui.label(
-                    RichText::new(format!("{}×{} celdas", d.doc.width(), d.doc.height()))
-                        .color(theme::dim()),
-                );
-                if d.dirty() {
-                    ui.label(RichText::new("● sin guardar").color(theme::warning()));
-                }
-                let unknown = d.doc.unknown_keys();
-                if !unknown.is_empty() {
-                    ui.label(
-                        RichText::new(format!(
-                            "⚠ sin leyenda: {}",
-                            unknown.iter().collect::<String>()
-                        ))
-                        .color(theme::error()),
-                    );
-                }
-            });
-            self.canvas(ui, i, root);
+            self.top_hud_bar(ui, i, root, files, status);
+            self.canvas(ui, i, root, status);
         });
 
         self.dialogs(&ctx, root, files, status);
     }
 
-    fn shortcuts(&mut self, ui: &mut egui::Ui, i: usize) {
-        if ui.ctx().egui_wants_keyboard_input() {
-            return;
-        }
-        let d = &mut self.docs[i];
-        ui.input_mut(|input| {
-            use egui::{Key, Modifiers};
-            if input.consume_key(Modifiers::COMMAND, Key::Z) {
-                d.history.undo(&mut d.doc);
-            }
-            if input.consume_key(Modifiers::COMMAND, Key::Y)
-                || input.consume_key(Modifiers::COMMAND | Modifiers::SHIFT, Key::Z)
-            {
-                d.history.redo(&mut d.doc);
-            }
-            if input.consume_key(Modifiers::NONE, Key::B) {
-                self.tool = MapTool::Brush;
-            }
-            if input.consume_key(Modifiers::NONE, Key::G) {
-                self.tool = MapTool::Fill;
-            }
-            if input.consume_key(Modifiers::NONE, Key::E) {
-                self.tool = MapTool::Eraser;
-            }
-            if input.consume_key(Modifiers::NONE, Key::V) {
-                self.tool = MapTool::Select;
-            }
-            if self.tool == MapTool::Select
-                && let Some(k) = self.entity
-                && (input.consume_key(Modifiers::NONE, Key::Delete)
-                    || input.consume_key(Modifiers::NONE, Key::Backspace))
-            {
-                let before = d.doc.clone();
-                d.doc.remove_entity(k);
-                d.history.record(before, &d.doc);
-                self.entity = None;
-            }
-        });
-    }
-
-    fn left_panel(
+    /// Barra HUD compacta encima del lienzo (modo, gizmos, ajustes de escena, probar).
+    fn top_hud_bar(
         &mut self,
         ui: &mut egui::Ui,
+        i: usize,
         root: &Path,
         files: &ProjectFiles,
         status: &mut Status,
     ) {
-        let Some(i) = self
-            .current
-            .as_ref()
-            .and_then(|rel| self.docs.iter().position(|d| &d.rel == rel))
-        else {
-            ui.add_space(6.0);
-            ui.label(
-                RichText::new("Abre una escena desde el proyecto o crea una nueva.")
-                    .color(theme::dim()),
-            );
-            if ui.button("+ Nueva escena").clicked() {
-                self.ask_new_scene(files);
-            }
-            return;
-        };
-        ui.add_space(6.0);
-        ui.heading("Escena");
-        if self.docs[i].rel == files.start_scene {
-            ui.label(
-                RichText::new("⚑ escena inicial del juego")
-                    .small()
-                    .color(theme::accent()),
-            );
-        }
+        let has_tilemap = self.docs[i].doc.has_tilemap;
+        let rel = self.docs[i].rel.clone();
+        let dirty = self.docs[i].dirty();
+        let dims = (self.docs[i].doc.width(), self.docs[i].doc.height());
+        let unknown = self.docs[i].doc.unknown_keys();
+
+        egui::Frame::new()
+            .fill(theme::surface())
+            .stroke(Stroke::new(1.0, theme::border()))
+            .corner_radius(7.0)
+            .inner_margin(egui::Margin::symmetric(10, 5))
+            .show(ui, |ui| {
+                ui.horizontal_wrapped(|ui| {
+                    ui.label(RichText::new(&rel).strong());
+                    if has_tilemap {
+                        ui.label(
+                            RichText::new(format!("{}×{} celdas", dims.0, dims.1))
+                                .small()
+                                .color(theme::dim()),
+                        );
+                    } else {
+                        ui.label(RichText::new("escena libre").small().color(theme::cyan()));
+                    }
+                    if dirty {
+                        ui.label(RichText::new("● sin guardar").color(theme::warning()));
+                    }
+                    if !unknown.is_empty() {
+                        ui.label(
+                            RichText::new(format!(
+                                "⚠ sin leyenda: {}",
+                                unknown.iter().collect::<String>()
+                            ))
+                            .color(theme::error()),
+                        );
+                    }
+
+                    ui.separator();
+                    // Gizmos visuales rápidos.
+                    ui.toggle_value(&mut self.show_grid, "Cuadrícula")
+                        .on_hover_text("Mostrar u ocultar la cuadrícula");
+                    ui.toggle_value(&mut self.show_hitboxes, "Hitboxes")
+                        .on_hover_text("Muestra colisionadores (verde), sensores (ámbar) y muros sólidos (H)");
+                    if icons::button(
+                        ui,
+                        Icon::Camera,
+                        "Cámara",
+                        if self.show_camera {
+                            ButtonStyle::Selected
+                        } else {
+                            ButtonStyle::Flat
+                        },
+                    )
+                    .on_hover_text("Muestra el encuadre visible de la cámara del juego (C)")
+                    .clicked()
+                    {
+                        self.show_camera = !self.show_camera;
+                    }
+                    ui.toggle_value(&mut self.show_labels, "Nombres")
+                        .on_hover_text("Muestra nombres y scripts sobre las entidades");
+
+                    ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                        if icons::button(ui, Icon::Play, "Probar escena", ButtonStyle::Normal)
+                            .on_hover_text("Guarda todo y lanza el juego empezando en esta escena")
+                            .clicked()
+                        {
+                            self.run_request = Some(rel.clone());
+                        }
+                        if dirty
+                            && icons::button(ui, Icon::Save, "Guardar", ButtonStyle::Normal)
+                                .on_hover_text("Ctrl+S")
+                                .clicked()
+                        {
+                            status.report(self.save(root, &rel));
+                        }
+                        ui.menu_button("Escena…", |ui| {
+                            self.scene_settings_popover(ui, i, files);
+                        });
+                    });
+                });
+            });
+        ui.add_space(4.0);
+    }
+
+    fn scene_settings_popover(&mut self, ui: &mut egui::Ui, i: usize, files: &ProjectFiles) {
+        ui.set_min_width(240.0);
         let d = &mut self.docs[i];
         let before = d.doc.clone();
-
+        if d.rel == files.start_scene {
+            ui.horizontal(|ui| {
+                icons::show(ui, Icon::Flag, theme::accent());
+                ui.label(
+                    RichText::new("Escena inicial del juego")
+                        .small()
+                        .color(theme::accent()),
+                );
+            });
+        }
         ui.label("Nombre:");
         let mut name = d.doc.name();
         if ui
@@ -492,83 +642,144 @@ impl MapTab {
             }
         });
 
-        ui.label("Hoja de tiles:");
-        egui::ComboBox::from_id_salt("hoja_tiles")
-            .selected_text(d.doc.image.trim_start_matches("imagenes/"))
-            .width(200.0)
-            .show_ui(ui, |ui| {
-                for img in &files.images {
-                    ui.selectable_value(
-                        &mut d.doc.image,
-                        img.clone(),
-                        img.trim_start_matches("imagenes/"),
-                    );
+        if d.doc.has_tilemap {
+            ui.separator();
+            ui.label("Hoja de tiles:");
+            egui::ComboBox::from_id_salt("hoja_tiles")
+                .selected_text(d.doc.image.trim_start_matches("imagenes/"))
+                .width(200.0)
+                .show_ui(ui, |ui| {
+                    for img in &files.images {
+                        ui.selectable_value(
+                            &mut d.doc.image,
+                            img.clone(),
+                            img.trim_start_matches("imagenes/"),
+                        );
+                    }
+                })
+                .response
+                .accessible_name("Hoja de tiles");
+            ui.horizontal(|ui| {
+                ui.label("Tile:");
+                ui.add(egui::DragValue::new(&mut d.doc.tile[0]).range(1..=256));
+                ui.label("×");
+                ui.add(egui::DragValue::new(&mut d.doc.tile[1]).range(1..=256));
+                ui.label("px");
+            });
+            ui.horizontal(|ui| {
+                ui.label(format!("Tamaño: {}×{}", d.doc.width(), d.doc.height()));
+                if ui.button("Cambiar…").clicked() {
+                    self.resize = Some([d.doc.width(), d.doc.height()]);
+                    ui.close();
                 }
-            })
-            .response
-            .accessible_name("Hoja de tiles");
-        ui.horizontal(|ui| {
-            ui.label("Tile:");
-            ui.add(egui::DragValue::new(&mut d.doc.tile[0]).range(1..=256))
-                .accessible_name("Ancho del tile");
-            ui.label("×");
-            ui.add(egui::DragValue::new(&mut d.doc.tile[1]).range(1..=256))
-                .accessible_name("Alto del tile");
-            ui.label("px");
-        });
-        ui.horizontal(|ui| {
-            ui.label(format!("Tamaño: {}×{}", d.doc.width(), d.doc.height()));
-            if ui.button("Cambiar…").clicked() {
-                self.resize = Some([d.doc.width(), d.doc.height()]);
-            }
-        });
-        let others = d.doc.entity_count();
-        if others > 0 {
-            ui.label(
-                RichText::new(format!(
-                    "Además hay {others} entidad(es) fuera del mapa (en \"entidades\"); se conservan al guardar."
-                ))
-                .small()
-                .color(theme::dim()),
-            );
+            });
         }
         d.history.record(before, &d.doc);
+    }
 
-        ui.separator();
-        ui.checkbox(&mut self.show_grid, "Cuadrícula");
-        let mut zoom = d.zoom.unwrap_or(2.0);
-        if ui
-            .add(
-                egui::Slider::new(&mut zoom, 1.0..=6.0)
-                    .step_by(0.5)
-                    .text("zoom"),
-            )
-            .changed()
-        {
-            d.zoom = Some(zoom);
+    fn shortcuts(&mut self, ui: &mut egui::Ui, i: usize) {
+        if ui.ctx().egui_wants_keyboard_input() {
+            return;
         }
-        ui.add_space(6.0);
-        let rel = d.rel.clone();
-        let dirty = d.dirty();
-        ui.horizontal_wrapped(|ui| {
-            if ui
-                .add_enabled(dirty, egui::Button::new("💾 Guardar"))
-                .on_hover_text("Ctrl+S")
-                .clicked()
-            {
-                status.report(self.save(root, &rel));
+        let d = &mut self.docs[i];
+        let has_tilemap = d.doc.has_tilemap;
+        ui.input_mut(|input| {
+            use egui::{Key, Modifiers};
+            if input.consume_key(Modifiers::COMMAND, Key::Z) {
+                d.history.undo(&mut d.doc);
             }
-            if ui
-                .button("▶ Probar esta escena")
-                .on_hover_text("Guarda todo y ejecuta el juego empezando en esta escena")
-                .clicked()
+            if input.consume_key(Modifiers::COMMAND, Key::Y)
+                || input.consume_key(Modifiers::COMMAND | Modifiers::SHIFT, Key::Z)
             {
-                self.run_request = Some(rel.clone());
+                d.history.redo(&mut d.doc);
+            }
+            if has_tilemap {
+                if input.consume_key(Modifiers::NONE, Key::B) {
+                    self.tool = MapTool::Brush;
+                }
+                if input.consume_key(Modifiers::NONE, Key::R) {
+                    self.tool = MapTool::Rect;
+                }
+                if input.consume_key(Modifiers::NONE, Key::G) {
+                    self.tool = MapTool::Fill;
+                }
+                if input.consume_key(Modifiers::NONE, Key::E) {
+                    self.tool = MapTool::Eraser;
+                }
+                if input.consume_key(Modifiers::NONE, Key::I) {
+                    self.tool = MapTool::Picker;
+                }
+            }
+            if input.consume_key(Modifiers::NONE, Key::V) {
+                self.tool = MapTool::Select;
+            }
+            if input.consume_key(Modifiers::NONE, Key::H) {
+                self.show_hitboxes = !self.show_hitboxes;
+            }
+            if input.consume_key(Modifiers::NONE, Key::C) {
+                self.show_camera = !self.show_camera;
+            }
+            if self.tool == MapTool::Select
+                && let Some(k) = self.entity
+            {
+                if input.consume_key(Modifiers::NONE, Key::Delete)
+                    || input.consume_key(Modifiers::NONE, Key::Backspace)
+                {
+                    let before = d.doc.clone();
+                    d.doc.remove_entity(k);
+                    d.history.record(before, &d.doc);
+                    self.entity = None;
+                } else if input.consume_key(Modifiers::COMMAND, Key::D)
+                    && let Some(orig) = d.doc.entities().get(k).cloned()
+                {
+                    let before = d.doc.clone();
+                    let mut copy = orig;
+                    if let Some(p) = entity_pos(&copy) {
+                        copy["posicion"] = json!([p[0] + d.doc.world_tile(), p[1]]);
+                    }
+                    self.entity = Some(d.doc.add_entity(copy));
+                    d.history.record(before, &d.doc);
+                } else {
+                    // Ajuste fino con flechas (1 px; con Shift: 1 celda).
+                    let step = if input.modifiers.shift {
+                        d.doc.world_tile()
+                    } else {
+                        1.0
+                    };
+                    let mut delta = [0.0_f32, 0.0];
+                    if input.consume_key(Modifiers::NONE, Key::ArrowLeft)
+                        || input.consume_key(Modifiers::SHIFT, Key::ArrowLeft)
+                    {
+                        delta[0] -= step;
+                    }
+                    if input.consume_key(Modifiers::NONE, Key::ArrowRight)
+                        || input.consume_key(Modifiers::SHIFT, Key::ArrowRight)
+                    {
+                        delta[0] += step;
+                    }
+                    if input.consume_key(Modifiers::NONE, Key::ArrowUp)
+                        || input.consume_key(Modifiers::SHIFT, Key::ArrowUp)
+                    {
+                        delta[1] += step;
+                    }
+                    if input.consume_key(Modifiers::NONE, Key::ArrowDown)
+                        || input.consume_key(Modifiers::SHIFT, Key::ArrowDown)
+                    {
+                        delta[1] -= step;
+                    }
+                    if (delta[0] != 0.0 || delta[1] != 0.0)
+                        && let Some(p) = d.doc.entities().get(k).and_then(entity_pos)
+                    {
+                        let before = d.doc.clone();
+                        d.doc.set_entity_pos(k, [p[0] + delta[0], p[1] + delta[1]]);
+                        d.history.record(before, &d.doc);
+                    }
+                }
             }
         });
     }
 
-    fn legend_panel(
+    fn right_panel(
         &mut self,
         ui: &mut egui::Ui,
         i: usize,
@@ -577,48 +788,100 @@ impl MapTab {
         status: &mut Status,
     ) {
         let ctx = ui.ctx().clone();
+        let has_tilemap = self.docs[i].doc.has_tilemap;
         ui.add_space(6.0);
-        ui.heading("Pincel");
+
+        // Selector claro de herramientas (Terreno vs Objetos).
         ui.horizontal(|ui| {
-            ui.spacing_mut().item_spacing.x = 4.0;
-            for (tool, icon, tip) in [
-                (MapTool::Brush, Icon::Pencil, "Pincel (B)"),
-                (MapTool::Fill, Icon::Bucket, "Relleno (G)"),
-                (MapTool::Eraser, Icon::Eraser, "Borrar (E · clic derecho)"),
-                (MapTool::Select, Icon::Hand, "Mover entidades (V)"),
-            ] {
-                if icons::tool_button(ui, icon, self.tool == tool, tip).clicked() {
-                    self.tool = tool;
+            ui.label(
+                RichText::new("HERRAMIENTAS")
+                    .small()
+                    .strong()
+                    .color(theme::dim()),
+            );
+            ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                ui.label(
+                    RichText::new(match self.tool {
+                        MapTool::Brush => "Pincel",
+                        MapTool::Rect => "Rectángulo",
+                        MapTool::Fill => "Relleno",
+                        MapTool::Eraser => "Borrar",
+                        MapTool::Picker => "Cuentagotas",
+                        MapTool::Select => "Objetos / Mover",
+                    })
+                    .small()
+                    .strong()
+                    .color(theme::accent()),
+                );
+            });
+        });
+        ui.horizontal_wrapped(|ui| {
+            ui.spacing_mut().item_spacing = vec2(4.0, 4.0);
+            if has_tilemap {
+                for (tool, icon, tip) in [
+                    (MapTool::Brush, Icon::Pencil, "Pincel (B)"),
+                    (MapTool::Rect, Icon::RectFilled, "Rectángulo de tiles (R)"),
+                    (MapTool::Fill, Icon::Bucket, "Relleno (G)"),
+                    (MapTool::Eraser, Icon::Eraser, "Borrar (E · clic derecho)"),
+                    (MapTool::Picker, Icon::Picker, "Cuentagotas de tile (I)"),
+                ] {
+                    if icons::tool_button(ui, icon, self.tool == tool, tip).clicked() {
+                        self.tool = tool;
+                    }
                 }
             }
-            ui.label(
-                RichText::new(match self.tool {
-                    MapTool::Brush => "Pincel",
-                    MapTool::Fill => "Relleno",
-                    MapTool::Eraser => "Borrar",
-                    MapTool::Select => "Mover",
-                })
-                .color(theme::accent()),
-            );
+            if icons::tool_button(
+                ui,
+                Icon::Hand,
+                self.tool == MapTool::Select,
+                "Mover entidades (V)",
+            )
+            .clicked()
+            {
+                self.tool = MapTool::Select;
+            }
         });
-        if self.tool == MapTool::Select {
-            self.entities_panel(ui, i, files);
-            return;
-        }
 
+        // --- Paleta visual arrastrable de Prefabs (siempre accesible!) ------
         ui.separator();
-        ui.heading("Leyenda");
+        ui.horizontal(|ui| {
+            ui.label(
+                RichText::new("PALETA DE OBJETOS")
+                    .small()
+                    .strong()
+                    .color(theme::dim()),
+            );
+            ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                if ui
+                    .small_button("+ Nuevo")
+                    .on_hover_text("Crea un nuevo prefab reutilizable")
+                    .clicked()
+                {
+                    self.new_prefab_request = true;
+                }
+            });
+        });
         ui.label(
-            RichText::new("Cada letra del mapa es un tile, un prefab o ambos.")
+            RichText::new("Arrastra cualquier objeto directamente al mapa (doble clic en el mapa → editar su Python).")
                 .small()
                 .color(theme::dim()),
         );
+        self.prefab_palette_grid(ui, &ctx, root, files);
+
+        if self.tool == MapTool::Select || !has_tilemap {
+            self.entities_panel(ui, i, root, files);
+            return;
+        }
+
+        // --- Panel de Terreno / Leyenda -------------------------------------
+        ui.separator();
+        ui.heading("Leyenda del terreno");
         let legend = self.docs[i].doc.legend.clone();
         let sheet = self.docs[i].doc.image.clone();
         let tile = self.docs[i].doc.tile;
         for entry in &legend {
             ui.horizontal(|ui| {
-                let (rect, response) = ui.allocate_exact_size(vec2(28.0, 28.0), Sense::click());
+                let (rect, response) = ui.allocate_exact_size(vec2(26.0, 26.0), Sense::click());
                 ui.painter().rect_filled(rect, 3.0, theme::editor());
                 self.paint_cell(
                     ui.painter(),
@@ -659,7 +922,6 @@ impl MapTab {
             self.selected = key;
         }
 
-        // Editar la entrada elegida.
         let Some(pos) = self.docs[i]
             .doc
             .legend
@@ -719,7 +981,7 @@ impl MapTab {
             }
         });
         let mut remove = false;
-        if ui.button("🗑 Quitar de la leyenda").clicked() {
+        if icons::button(ui, Icon::Trash, "Quitar de la leyenda", ButtonStyle::Normal).clicked() {
             remove = true;
         }
         let picked = {
@@ -738,6 +1000,77 @@ impl MapTab {
             self.selected = d.doc.legend.first().map_or('#', |e| e.key);
         }
         d.history.record(before, &d.doc);
+    }
+
+    /// Cuadrícula visual de Prefabs arrastrables al lienzo del mapa.
+    fn prefab_palette_grid(
+        &mut self,
+        ui: &mut egui::Ui,
+        ctx: &egui::Context,
+        root: &Path,
+        files: &ProjectFiles,
+    ) {
+        if files.prefabs.is_empty() {
+            ui.label(
+                RichText::new("Sin prefabs todavía. Crea uno o arrastra una imagen .png al mapa.")
+                    .small()
+                    .color(theme::dim()),
+            );
+            return;
+        }
+        ui.horizontal_wrapped(|ui| {
+            ui.spacing_mut().item_spacing = vec2(6.0, 6.0);
+            for prefab in &files.prefabs {
+                let look = self.look(root, prefab);
+                let (rect, response) =
+                    ui.allocate_exact_size(vec2(78.0, 64.0), Sense::click_and_drag());
+                let hov = ui.ctx().animate_bool_with_time(
+                    response.id.with("pcard"),
+                    response.hovered(),
+                    0.12,
+                );
+                let painter = ui.painter();
+                painter.rect_filled(rect, CornerRadius::same(7), theme::editor());
+                let stroke_c = if hov > 0.05 {
+                    theme::accent().gamma_multiply(0.4 + 0.6 * hov)
+                } else {
+                    theme::border()
+                };
+                painter.rect_stroke(
+                    rect,
+                    CornerRadius::same(7),
+                    Stroke::new(1.0 + hov * 0.5, stroke_c),
+                    egui::StrokeKind::Inside,
+                );
+                let icon_box = Rect::from_center_size(
+                    pos2(rect.center().x, rect.top() + 24.0),
+                    vec2(34.0, 34.0),
+                );
+                self.paint_look(painter, ctx, root, icon_box, look, "P", Color32::WHITE);
+                let short = if prefab.chars().count() > 10 {
+                    format!("{}…", prefab.chars().take(9).collect::<String>())
+                } else {
+                    prefab.clone()
+                };
+                painter.text(
+                    pos2(rect.center().x, rect.bottom() - 10.0),
+                    Align2::CENTER_CENTER,
+                    short,
+                    FontId::proportional(11.5),
+                    theme::text(),
+                );
+                let payload = DragPayload::Prefab(prefab.clone());
+                if response.drag_started() {
+                    egui::DragAndDrop::set_payload(ctx, payload.clone());
+                }
+                if response.dragged() {
+                    crate::dnd::paint_drag_pill(ctx, &payload);
+                }
+                response
+                    .on_hover_cursor(egui::CursorIcon::Grab)
+                    .on_hover_text(format!("Arrastra «{prefab}» al mapa para colocarlo"));
+            }
+        });
     }
 
     /// Hoja de tiles para elegir uno. Devuelve el índice pulsado.
@@ -900,7 +1233,6 @@ impl MapTab {
                         Pos2::ZERO,
                         vec2(fw as f32 / size[0] as f32, fh as f32 / size[1] as f32),
                     );
-                    // Mantener la proporción del cuadro dentro de la celda.
                     let aspect = fw as f32 / fh.max(1) as f32;
                     let dst = if aspect >= 1.0 {
                         Rect::from_center_size(
@@ -941,9 +1273,62 @@ impl MapTab {
         }
     }
 
-    fn canvas(&mut self, ui: &mut egui::Ui, i: usize, root: &Path) {
+    /// Dibuja el gizmo de colisión de una entidad (verde sólido, ámbar sensor).
+    fn paint_entity_hitbox(
+        &mut self,
+        painter: &egui::Painter,
+        root: &Path,
+        e: &Value,
+        center: Pos2,
+        px_per_unit: f32,
+    ) {
+        let col = e
+            .pointer("/componentes/colisionador")
+            .cloned()
+            .or_else(|| {
+                let p = e.get("prefab").and_then(Value::as_str)?;
+                self.prefab_json(root, p)?
+                    .pointer("/componentes/colisionador")
+                    .cloned()
+            });
+        let Some(col) = col.and_then(|v| v.as_object().cloned()) else {
+            return;
+        };
+        let sensor = col.get("sensor").and_then(Value::as_bool).unwrap_or(false);
+        let color = if sensor {
+            theme::warning()
+        } else {
+            theme::ok()
+        };
+        let offset = col
+            .get("desplazamiento")
+            .and_then(Value::as_array)
+            .and_then(|a| Some([a.first()?.as_f64()? as f32, a.get(1)?.as_f64()? as f32]))
+            .unwrap_or([0.0, 0.0]);
+        let c = pos2(
+            center.x + offset[0] * px_per_unit,
+            center.y - offset[1] * px_per_unit,
+        );
+        let shape = col.get("forma").and_then(Value::as_str).unwrap_or("caja");
+        if shape == "circulo" {
+            let r = col.get("radio").and_then(Value::as_f64).unwrap_or(8.0) as f32 * px_per_unit;
+            painter.circle_stroke(c, r, Stroke::new(1.5, color));
+            painter.circle_filled(c, r, color.gamma_multiply(0.12));
+        } else {
+            let sz = col
+                .get("tamano")
+                .and_then(Value::as_array)
+                .and_then(|a| Some([a.first()?.as_f64()? as f32, a.get(1)?.as_f64()? as f32]))
+                .unwrap_or([16.0, 16.0]);
+            let r = Rect::from_center_size(c, vec2(sz[0] * px_per_unit, sz[1] * px_per_unit));
+            painter.rect_filled(r, 0.0, color.gamma_multiply(0.12));
+            painter.rect_stroke(r, 0.0, Stroke::new(1.5, color), egui::StrokeKind::Inside);
+        }
+    }
+
+    fn canvas(&mut self, ui: &mut egui::Ui, i: usize, root: &Path, status: &mut Status) {
         let ctx = ui.ctx().clone();
-        let (cols, rows, tile, sheet, bg) = {
+        let (has_tilemap, cols, rows, tile, sheet, bg) = {
             let d = &self.docs[i].doc;
             let bg = d
                 .value
@@ -951,17 +1336,32 @@ impl MapTab {
                 .and_then(|v| v.as_str())
                 .and_then(project::parse_hex)
                 .map_or(theme::editor(), |c| Color32::from_rgb(c[0], c[1], c[2]));
-            (d.width(), d.height(), d.tile, d.image.clone(), bg)
+            (
+                d.has_tilemap,
+                d.width().max(1),
+                d.height().max(1),
+                d.tile,
+                d.image.clone(),
+                bg,
+            )
         };
         let avail = ui.available_size();
-        let zoom = *self.docs[i].zoom.get_or_insert_with(|| {
-            let fit = ((avail.x - 20.0) / (cols as f32 * tile[0] as f32))
-                .min((avail.y - 20.0) / (rows as f32 * tile[1] as f32));
-            (fit * 2.0).floor().clamp(2.0, 8.0) / 2.0
+        let default_zoom = *self.docs[i].zoom.get_or_insert_with(|| {
+            let fit = ((avail.x - 32.0) / (cols as f32 * tile[0] as f32))
+                .min((avail.y - 44.0) / (rows as f32 * tile[1] as f32));
+            (fit * 2.0).floor().clamp(1.0, 8.0) / 2.0
         });
+        // Ctrl + rueda: zoom suave sobre el mapa.
+        let zoom_delta = ui.input(|inp| inp.zoom_delta());
+        if zoom_delta != 1.0 && ui.rect_contains_pointer(ui.max_rect()) {
+            let next = ((default_zoom * zoom_delta) * 4.0).round() / 4.0;
+            self.docs[i].zoom = Some(next.clamp(0.5, 8.0));
+        }
+        let zoom = self.docs[i].zoom.unwrap_or(default_zoom);
         let cell = vec2(tile[0] as f32, tile[1] as f32) * zoom;
         let size = vec2(cols as f32 * cell.x, rows as f32 * cell.y);
 
+        let canvas_avail = ui.available_rect_before_wrap();
         ScrollArea::both()
             .id_salt(("mapa", self.docs[i].rel.as_str()))
             .auto_shrink([false, false])
@@ -974,32 +1374,55 @@ impl MapTab {
 
                 let doc = self.docs[i].doc.clone();
                 let clip = ui.clip_rect();
-                for (r, row) in doc.rows.iter().enumerate() {
-                    for (c, &key) in row.iter().enumerate() {
-                        let cell_rect = Rect::from_min_size(
-                            pos2(
-                                rect.left() + c as f32 * cell.x,
-                                rect.top() + r as f32 * cell.y,
-                            ),
-                            cell,
-                        );
-                        if !clip.intersects(cell_rect) {
-                            continue;
+                let mut legend_prefab_boxes: Vec<(usize, usize, char, String, Rect)> = Vec::new();
+                if has_tilemap {
+                    for (r, row) in doc.rows.iter().enumerate() {
+                        for (c, &key) in row.iter().enumerate() {
+                            let cell_rect = Rect::from_min_size(
+                                pos2(
+                                    rect.left() + c as f32 * cell.x,
+                                    rect.top() + r as f32 * cell.y,
+                                ),
+                                cell,
+                            );
+                            if !clip.intersects(cell_rect) {
+                                continue;
+                            }
+                            let entry = doc.entry(key);
+                            self.paint_cell(
+                                &painter,
+                                &ctx,
+                                root,
+                                &sheet,
+                                tile,
+                                cell_rect,
+                                entry,
+                                key,
+                            );
+                            if let Some(ent) = entry {
+                                if self.show_hitboxes && ent.solid {
+                                    painter.rect_stroke(
+                                        cell_rect,
+                                        0.0,
+                                        Stroke::new(1.0, theme::error().gamma_multiply(0.55)),
+                                        egui::StrokeKind::Inside,
+                                    );
+                                }
+                                if let Some(prefab) = &ent.prefab {
+                                    legend_prefab_boxes.push((
+                                        c,
+                                        r,
+                                        key,
+                                        prefab.clone(),
+                                        cell_rect,
+                                    ));
+                                }
+                            }
                         }
-                        self.paint_cell(
-                            &painter,
-                            &ctx,
-                            root,
-                            &sheet,
-                            tile,
-                            cell_rect,
-                            doc.entry(key),
-                            key,
-                        );
                     }
                 }
                 if self.show_grid {
-                    let grid = Stroke::new(1.0, Color32::from_white_alpha(18));
+                    let grid = Stroke::new(1.0, Color32::from_white_alpha(20));
                     for c in 1..cols {
                         painter.vline(rect.left() + c as f32 * cell.x, rect.y_range(), grid);
                     }
@@ -1010,9 +1433,36 @@ impl MapTab {
                 painter.rect_stroke(
                     rect,
                     0.0,
-                    Stroke::new(1.0, Color32::from_gray(0x50)),
+                    Stroke::new(1.5, theme::border()),
                     egui::StrokeKind::Outside,
                 );
+
+                // Gizmo del encuadre de cámara.
+                if self.show_camera {
+                    let wt = doc.world_tile();
+                    let px_per_u = cell.x / wt;
+                    let cam_px = vec2(
+                        self.camera_preview_size[0] * px_per_u,
+                        self.camera_preview_size[1] * px_per_u,
+                    );
+                    let cam_rect = Rect::from_center_size(rect.center(), cam_px);
+                    painter.rect_stroke(
+                        cam_rect,
+                        2.0,
+                        Stroke::new(1.5, theme::cyan().gamma_multiply(0.85)),
+                        egui::StrokeKind::Inside,
+                    );
+                    painter.text(
+                        cam_rect.left_top() + vec2(5.0, 4.0),
+                        Align2::LEFT_TOP,
+                        format!(
+                            "Cámara {:.0}×{:.0}",
+                            self.camera_preview_size[0], self.camera_preview_size[1]
+                        ),
+                        FontId::proportional(11.0),
+                        theme::cyan(),
+                    );
+                }
 
                 let to_cell = |p: Pos2| -> Option<(usize, usize)> {
                     let x = ((p.x - rect.left()) / cell.x).floor();
@@ -1021,8 +1471,8 @@ impl MapTab {
                         .then_some((x as usize, y as usize))
                 };
 
-                // Entidades sueltas (las que tienen posición).
                 let wt = doc.world_tile();
+                let px_per_unit = cell.x / wt;
                 let to_screen = |p: [f32; 2]| {
                     pos2(
                         rect.left() + p[0] / wt * cell.x,
@@ -1035,34 +1485,154 @@ impl MapTab {
                         (rows as f32 - (p.y - rect.top()) / cell.y) * wt,
                     ]
                 };
-                let selecting = self.tool == MapTool::Select;
+
+                if let Some(p) = response.hover_pos() {
+                    let w = to_world(p);
+                    if let Some((c, r)) = to_cell(p) {
+                        self.hover_coords = Some((c + 1, r + 1, w));
+                    }
+                }
+
+                // Dibujar entidades sueltas (siempre nítidas).
+                let selecting = self.tool == MapTool::Select || !has_tilemap;
                 let tint = if selecting {
                     Color32::WHITE
                 } else {
-                    Color32::from_white_alpha(140)
+                    Color32::from_white_alpha(200)
                 };
                 let mut boxes = Vec::new();
                 for (k, e) in doc.entities().iter().enumerate() {
                     let Some(p) = entity_pos(e) else {
                         continue;
                     };
-                    let r = Rect::from_center_size(to_screen(p), cell);
+                    let center = to_screen(p);
+                    let r = Rect::from_center_size(center, cell);
                     let look = self.entity_look(root, e);
                     self.paint_look(&painter, &ctx, root, r, look, "E", tint);
+                    if self.show_hitboxes {
+                        self.paint_entity_hitbox(&painter, root, e, center, px_per_unit);
+                    }
                     if selecting && self.entity == Some(k) {
                         painter.rect_stroke(
-                            r.expand(2.0),
-                            2.0,
+                            r.expand(2.5),
+                            3.0,
                             Stroke::new(2.0, theme::accent()),
                             egui::StrokeKind::Outside,
                         );
                     }
+                    if self.show_labels && zoom >= 1.25 {
+                        let lbl = entity_label(e);
+                        painter.text(
+                            pos2(r.center().x, r.top() - 3.0),
+                            Align2::CENTER_BOTTOM,
+                            lbl,
+                            FontId::proportional(10.5),
+                            theme::text().gamma_multiply(0.85),
+                        );
+                    }
                     boxes.push((k, r));
                 }
-                if selecting {
-                    self.select_interaction(ui, &response, i, &boxes, to_world, wt);
+
+                // Resaltar celda de leyenda seleccionada (si hay).
+                if selecting && let Some(sel_cell) = &self.legend_cell {
+                    let r = Rect::from_min_size(
+                        pos2(
+                            rect.left() + sel_cell.col as f32 * cell.x,
+                            rect.top() + sel_cell.row as f32 * cell.y,
+                        ),
+                        cell,
+                    );
+                    painter.rect_stroke(
+                        r.expand(2.0),
+                        3.0,
+                        Stroke::new(2.0, theme::cyan()),
+                        egui::StrokeKind::Outside,
+                    );
+                }
+
+                // Animación de onda al soltar un objeto por Drag & Drop.
+                if let Some(pulse) = &self.drop_pulse {
+                    let age = pulse.at.elapsed().as_secs_f32();
+                    if age < 0.45 {
+                        let t = age / 0.45;
+                        let center = to_screen(pulse.world_pos);
+                        let radius = cell.x * (0.4 + t * 0.9);
+                        painter.circle_stroke(
+                            center,
+                            radius,
+                            Stroke::new(2.5 * (1.0 - t), theme::cyan().gamma_multiply(1.0 - t)),
+                        );
+                        ctx.request_repaint();
+                    } else {
+                        self.drop_pulse = None;
+                    }
+                }
+
+                // --- Zona de caída Drag & Drop (Prefabs e Imágenes) ---------
+                if let Some(payload) = egui::DragAndDrop::payload::<DragPayload>(&ctx)
+                    && matches!(
+                        payload.as_ref(),
+                        DragPayload::Prefab(_) | DragPayload::Image(_)
+                    )
+                    && let Some(pointer) = ctx.pointer_interact_pos()
+                    && rect.contains(pointer)
+                {
+                    let snap = !ui.input(|inp| inp.modifiers.alt);
+                    let mut world = to_world(pointer);
+                    if snap {
+                        world = world.map(|v| (v / wt).floor() * wt + wt * 0.5);
+                    }
+                    let ghost_center = to_screen(world);
+                    let ghost_rect = Rect::from_center_size(ghost_center, cell);
+                    let ghost_look = match payload.as_ref() {
+                        DragPayload::Prefab(p) => self.look(root, p),
+                        DragPayload::Image(img) => PrefabLook::Image {
+                            image: img.clone(),
+                            frame: project::frame_size_for(root, img),
+                        },
+                        _ => PrefabLook::Nothing,
+                    };
+                    self.paint_look(
+                        &painter,
+                        &ctx,
+                        root,
+                        ghost_rect,
+                        ghost_look,
+                        "+",
+                        Color32::from_white_alpha(185),
+                    );
+                    painter.rect_stroke(
+                        ghost_rect.expand(1.5),
+                        3.0,
+                        Stroke::new(2.0, theme::cyan()),
+                        egui::StrokeKind::Outside,
+                    );
+
+                    // Al soltar el ratón, colocamos el objeto en el mapa!
+                    if ui.input(|inp| inp.pointer.any_released())
+                        && let Some(dropped) =
+                            egui::DragAndDrop::take_payload::<DragPayload>(&ctx)
+                    {
+                        self.handle_canvas_drop(i, root, dropped.as_ref(), world, status);
+                    }
                     return;
                 }
+
+                if selecting {
+                    self.select_interaction(
+                        ui,
+                        &response,
+                        i,
+                        root,
+                        &boxes,
+                        &legend_prefab_boxes,
+                        to_world,
+                        wt,
+                    );
+                    return;
+                }
+
+                // --- Interacción de herramientas de Terreno -----------------
                 if let Some(p) = response.hover_pos()
                     && let Some((c, r)) = to_cell(p)
                 {
@@ -1079,31 +1649,86 @@ impl MapTab {
                         Stroke::new(1.5, Color32::WHITE),
                         egui::StrokeKind::Inside,
                     );
-                    let key = doc.get(c, r).unwrap_or(EMPTY);
-                    let what = doc.entry(key).map_or_else(
-                        || {
-                            if key == EMPTY || key == ' ' {
-                                "vacío".to_owned()
-                            } else {
-                                "¡no está en la leyenda!".to_owned()
-                            }
-                        },
-                        LegendEntry::describe,
-                    );
-                    response.clone().on_hover_text_at_pointer(format!(
-                        "columna {}, fila {}: '{key}' {what}",
-                        c + 1,
-                        r + 1
-                    ));
+                    // Vista previa de rectángulo mientras se arrastra.
+                    if self.tool == MapTool::Rect
+                        && let Some((sc, sr)) = self.docs[i].rect_start
+                    {
+                        let c0 = sc.min(c);
+                        let c1 = sc.max(c);
+                        let r0 = sr.min(r);
+                        let r1 = sr.max(r);
+                        let preview_rect = Rect::from_min_max(
+                            pos2(
+                                rect.left() + c0 as f32 * cell.x,
+                                rect.top() + r0 as f32 * cell.y,
+                            ),
+                            pos2(
+                                rect.left() + (c1 + 1) as f32 * cell.x,
+                                rect.top() + (r1 + 1) as f32 * cell.y,
+                            ),
+                        );
+                        painter.rect_filled(
+                            preview_rect,
+                            0.0,
+                            theme::accent().gamma_multiply(0.22),
+                        );
+                        painter.rect_stroke(
+                            preview_rect,
+                            0.0,
+                            Stroke::new(2.0, theme::accent()),
+                            egui::StrokeKind::Inside,
+                        );
+                    }
                 }
 
-                let (primary, secondary) =
-                    ui.input(|i| (i.pointer.primary_down(), i.pointer.secondary_down()));
+                let (primary, secondary, alt) = ui.input(|inp| {
+                    (
+                        inp.pointer.primary_down(),
+                        inp.pointer.secondary_down(),
+                        inp.modifiers.alt,
+                    )
+                });
                 let down = response.is_pointer_button_down_on() && (primary || secondary);
                 let target = response
                     .interact_pointer_pos()
                     .or(response.hover_pos())
                     .and_then(to_cell);
+
+                // Cuentagotas (I o Alt+clic).
+                if (self.tool == MapTool::Picker || alt)
+                    && (response.clicked() || (down && primary))
+                    && let Some((c, r)) = target
+                    && let Some(key) = self.docs[i].doc.get(c, r)
+                    && self.docs[i].doc.entry(key).is_some()
+                {
+                    self.selected = key;
+                    if self.tool == MapTool::Picker {
+                        self.tool = MapTool::Brush;
+                    }
+                    return;
+                }
+
+                // Herramienta Rectángulo (R).
+                if self.tool == MapTool::Rect {
+                    if response.drag_started() && primary {
+                        self.docs[i].rect_start = target;
+                    }
+                    if !primary
+                        && let Some((sc, sr)) = self.docs[i].rect_start.take()
+                        && let Some((ec, er)) = target
+                    {
+                        let d = &mut self.docs[i];
+                        let before = d.doc.clone();
+                        for row in sr.min(er)..=sr.max(er) {
+                            for col in sc.min(ec)..=sc.max(ec) {
+                                d.doc.set(col, row, self.selected);
+                            }
+                        }
+                        d.history.record(before, &d.doc);
+                    }
+                    return;
+                }
+
                 let d = &mut self.docs[i];
                 if (down || response.clicked() || response.secondary_clicked())
                     && let Some((c, r)) = target
@@ -1125,41 +1750,215 @@ impl MapTab {
                     d.history.record(before, &d.doc);
                 }
             });
+
+        // Píldora flotante HUD abajo a la derecha con coordenadas y zoom.
+        self.paint_canvas_hud_pill(ui, i, canvas_avail, zoom);
     }
 
-    /// Herramienta "Mover": seleccionar y arrastrar entidades.
+    fn paint_canvas_hud_pill(&mut self, ui: &mut egui::Ui, i: usize, area: Rect, zoom: f32) {
+        let hud_pos = pos2(area.right() - 235.0, area.bottom() - 34.0);
+        egui::Area::new(Id::unique(("mapa_hud", self.docs[i].rel.as_str())))
+            .order(egui::Order::Middle)
+            .fixed_pos(hud_pos)
+            .show(ui.ctx(), |ui| {
+                egui::Frame::new()
+                    .fill(theme::surface().gamma_multiply(0.92))
+                    .stroke(Stroke::new(1.0, theme::border()))
+                    .corner_radius(6.0)
+                    .inner_margin(egui::Margin::symmetric(8, 3))
+                    .show(ui, |ui| {
+                        ui.horizontal(|ui| {
+                            ui.spacing_mut().item_spacing.x = 6.0;
+                            if let Some((c, r, w)) = self.hover_coords {
+                                ui.label(
+                                    RichText::new(format!("({c},{r}) · {:.0},{:.0}", w[0], w[1]))
+                                        .small()
+                                        .monospace()
+                                        .color(theme::dim()),
+                                );
+                            }
+                            if ui.small_button("−").clicked() {
+                                self.docs[i].zoom = Some((zoom - 0.5).clamp(0.5, 8.0));
+                            }
+                            ui.label(
+                                RichText::new(format!("{:.0}%", zoom * 100.0))
+                                    .small()
+                                    .monospace(),
+                            );
+                            if ui.small_button("+").clicked() {
+                                self.docs[i].zoom = Some((zoom + 0.5).clamp(0.5, 8.0));
+                            }
+                        });
+                    });
+            });
+    }
+
+    fn handle_canvas_drop(
+        &mut self,
+        i: usize,
+        root: &Path,
+        payload: &DragPayload,
+        world: [f32; 2],
+        status: &mut Status,
+    ) {
+        let prefab_name = match payload {
+            DragPayload::Prefab(name) => name.clone(),
+            DragPayload::Image(img_rel) => {
+                // Crear prefab automático a partir de la imagen si aún no existe.
+                let stem = Path::new(img_rel)
+                    .file_stem()
+                    .map_or_else(|| "objeto".to_owned(), |s| s.to_string_lossy().into_owned());
+                let clean: String = stem
+                    .chars()
+                    .map(|c| if c.is_alphanumeric() || c == '_' { c } else { '_' })
+                    .collect();
+                let name = if valid_name(&clean) {
+                    clean
+                } else {
+                    "objeto".to_owned()
+                };
+                let prefab_path = full(root, &format!("prefabs/{name}.json"));
+                if !prefab_path.exists() {
+                    let frame = project::frame_size_for(root, img_rel);
+                    let mut sprite = json!({ "imagen": img_rel });
+                    if let Some(f) = frame {
+                        sprite["cuadro"] = json!(f);
+                    }
+                    let size = frame.unwrap_or([16, 16]);
+                    let val = json!({
+                        "componentes": {
+                            "sprite": sprite,
+                            "colisionador": { "forma": "caja", "tamano": size },
+                            "etiquetas": [name],
+                        }
+                    });
+                    let _ = std::fs::create_dir_all(prefab_path.parent().unwrap_or(root));
+                    let _ = std::fs::write(&prefab_path, json_fmt::to_pretty(&val));
+                    self.looks.remove(&name);
+                    self.prefab_json_cache.remove(&name);
+                }
+                name
+            }
+            _ => return,
+        };
+        let d = &mut self.docs[i];
+        let before = d.doc.clone();
+        let rounded = [(world[0] * 2.0).round() / 2.0, (world[1] * 2.0).round() / 2.0];
+        let idx = d
+            .doc
+            .add_entity(json!({ "prefab": prefab_name, "posicion": rounded }));
+        d.history.record(before, &d.doc);
+        self.tool = MapTool::Select;
+        self.entity = Some(idx);
+        self.legend_cell = None;
+        self.drop_pulse = Some(DropPulse {
+            world_pos: rounded,
+            at: Instant::now(),
+        });
+        status.live(format!(
+            "Colocado «{prefab_name}» en ({:.0}, {:.0}) · doble clic para programar",
+            rounded[0], rounded[1]
+        ));
+    }
+
+    /// Herramienta «Mover»: seleccionar, arrastrar y doble clic para programar.
+    #[allow(clippy::too_many_arguments)]
     fn select_interaction(
         &mut self,
-        ui: &egui::Ui,
+        ui: &mut egui::Ui,
         response: &egui::Response,
         i: usize,
+        root: &Path,
         boxes: &[(usize, Rect)],
+        legend_boxes: &[(usize, usize, char, String, Rect)],
         to_world: impl Fn(Pos2) -> [f32; 2],
         wt: f32,
     ) {
         let hit_at = |p: Pos2| boxes.iter().rev().find(|(_, r)| r.contains(p)).copied();
+        let legend_hit_at = |p: Pos2| legend_boxes.iter().rev().find(|(_, _, _, _, r)| r.contains(p));
+
         if self.dragging.is_none()
             && let Some(p) = response.hover_pos()
-            && let Some((k, _)) = hit_at(p)
         {
-            let e = &self.docs[i].doc.entities()[k];
-            let pos =
-                entity_pos(e).map_or_else(String::new, |p| format!(" en ({}, {})", p[0], p[1]));
-            response
-                .clone()
-                .on_hover_text_at_pointer(format!("{}{pos}", entity_label(e)));
-            ui.ctx().set_cursor_icon(egui::CursorIcon::Grab);
+            if let Some((k, _)) = hit_at(p) {
+                let e = &self.docs[i].doc.entities()[k];
+                let pos = entity_pos(e)
+                    .map_or_else(String::new, |p| format!(" en ({}, {})", p[0], p[1]));
+                response.clone().on_hover_text_at_pointer(format!(
+                    "{}{pos}\nDoble clic: abrir o crear código Python",
+                    entity_label(e)
+                ));
+                ui.ctx().set_cursor_icon(egui::CursorIcon::Grab);
+            } else if let Some((_, _, _, prefab, _)) = legend_hit_at(p) {
+                response.clone().on_hover_text_at_pointer(format!(
+                    "Prefab «{prefab}» (de la leyenda)\nClic: inspeccionar · Doble clic: abrir código"
+                ));
+                ui.ctx().set_cursor_icon(egui::CursorIcon::PointingHand);
+            }
         }
-        if response.clicked() {
-            self.entity = response
-                .interact_pointer_pos()
-                .and_then(hit_at)
-                .map(|(k, _)| k);
+
+        // Doble clic: abrir o crear script Python directamente!
+        if response.double_clicked()
+            && let Some(pos) = response.interact_pointer_pos()
+        {
+            if let Some((k, _)) = hit_at(pos) {
+                self.entity = Some(k);
+                self.legend_cell = None;
+                let e = self.docs[i].doc.entities()[k].clone();
+                if let Some(spec) = inspector::resolve_entity_script(root, &e)
+                    && let Some(rel) = inspector::script_spec_to_rel(&spec)
+                {
+                    self.script_request = Some(MapScriptRequest::Open(rel));
+                } else {
+                    let stem = suggested_stem_for(&e);
+                    self.script_request = Some(MapScriptRequest::CreateForEntity {
+                        scene_rel: self.docs[i].rel.clone(),
+                        entity_index: k,
+                        stem,
+                        template_kind: ScriptTemplateKind::Generic,
+                    });
+                }
+                return;
+            } else if let Some((_, _, _, prefab, _)) = legend_hit_at(pos) {
+                if let Some(spec) = inspector::resolve_prefab_script(root, prefab)
+                    && let Some(rel) = inspector::script_spec_to_rel(&spec)
+                {
+                    self.script_request = Some(MapScriptRequest::Open(rel));
+                } else {
+                    self.script_request =
+                        Some(MapScriptRequest::Open(format!("prefabs/{prefab}.json")));
+                }
+                return;
+            }
         }
+
+        if response.clicked()
+            && let Some(pos) = response.interact_pointer_pos()
+        {
+            if let Some((k, _)) = hit_at(pos) {
+                self.entity = Some(k);
+                self.legend_cell = None;
+            } else if let Some((col, row, key, prefab, _)) = legend_hit_at(pos) {
+                self.entity = None;
+                self.legend_cell = Some(SelectedLegendCell {
+                    col: *col,
+                    row: *row,
+                    key: *key,
+                    prefab: prefab.clone(),
+                });
+            } else {
+                self.entity = None;
+                self.legend_cell = None;
+            }
+        }
+
         if response.drag_started() {
             let origin = ui.input(|inp| inp.pointer.press_origin());
             let hit = origin.and_then(hit_at);
-            self.entity = hit.map(|(k, _)| k);
+            if let Some((k, _)) = hit {
+                self.entity = Some(k);
+                self.legend_cell = None;
+            }
             if let (Some((k, r)), Some(o)) = (hit, origin) {
                 self.dragging = Some((k, o - r.center()));
                 let d = &mut self.docs[i];
@@ -1214,14 +2013,13 @@ impl MapTab {
         }
     }
 
-    /// Lista de entidades sueltas e inspector de la seleccionada.
-    fn entities_panel(&mut self, ui: &mut egui::Ui, i: usize, files: &ProjectFiles) {
+    /// Lista de entidades e Inspector Visual (sin JSON obligatorio).
+    fn entities_panel(&mut self, ui: &mut egui::Ui, i: usize, root: &Path, files: &ProjectFiles) {
         ui.separator();
         ui.heading("Entidades");
         ui.label(
             RichText::new(
-                "Objetos que no van en una celda del mapa. Arrástralos para moverlos \
-                 (Ctrl: al centro de la celda) · Supr: quitar.",
+                "Arrastra para mover (Ctrl: ajustar a celda) · Doble clic: código · Ctrl+D: duplicar · Supr: quitar.",
             )
             .small()
             .color(theme::dim()),
@@ -1246,6 +2044,7 @@ impl MapTab {
                 .clicked()
             {
                 self.entity = Some(k);
+                self.legend_cell = None;
             }
         }
         let center = [
@@ -1257,6 +2056,7 @@ impl MapTab {
                 if ui.button(format!("Prefab {p}")).clicked() {
                     self.entity =
                         Some(d.doc.add_entity(json!({ "prefab": p, "posicion": center })));
+                    self.legend_cell = None;
                     ui.close();
                 }
             }
@@ -1266,58 +2066,173 @@ impl MapTab {
                     d.doc
                         .add_entity(json!({ "nombre": "nueva", "componentes": {} })),
                 );
+                self.legend_cell = None;
                 ui.close();
             }
         });
 
+        // Inspección rápida de una entidad nacida de la leyenda del tilemap.
+        if self.entity.is_none()
+            && let Some(sel) = self.legend_cell.clone()
+        {
+            ui.separator();
+            ui.heading(format!("Objeto de leyenda «{}»", sel.prefab));
+            ui.label(
+                RichText::new(format!(
+                    "Celda ({}, {}) · letra '{}'",
+                    sel.col + 1,
+                    sel.row + 1,
+                    sel.key
+                ))
+                .small()
+                .color(theme::dim()),
+            );
+            if let Some(spec) = inspector::resolve_prefab_script(root, &sel.prefab)
+                && let Some(rel) = inspector::script_spec_to_rel(&spec)
+                && icons::button(
+                    ui,
+                    Icon::Code,
+                    &format!("Editar código ({spec})"),
+                    ButtonStyle::Primary(theme::accent()),
+                )
+                .clicked()
+            {
+                self.script_request = Some(MapScriptRequest::Open(rel));
+            }
+            ui.horizontal_wrapped(|ui| {
+                if ui.button("Abrir prefab").clicked() {
+                    self.script_request = Some(MapScriptRequest::Open(format!(
+                        "prefabs/{}.json",
+                        sel.prefab
+                    )));
+                }
+                if ui
+                    .button("Convertir a entidad libre")
+                    .on_hover_text(
+                        "La saca del tilemap para moverla libremente y personalizar sus variables",
+                    )
+                    .clicked()
+                {
+                    let wt = d.doc.world_tile();
+                    let wx = (sel.col as f32 + 0.5) * wt;
+                    let wy = ((d.doc.height() - 1 - sel.row) as f32 + 0.5) * wt;
+                    // Sustituir la celda por suelo vacío '.' (si existe en leyenda) o EMPTY.
+                    d.doc.set(sel.col, sel.row, EMPTY);
+                    let idx = d.doc.add_entity(json!({
+                        "prefab": sel.prefab,
+                        "posicion": [wx, wy]
+                    }));
+                    self.entity = Some(idx);
+                    self.legend_cell = None;
+                }
+            });
+        }
+
         if let Some(k) = self.entity {
             ui.separator();
-            ui.heading("Inspector");
-            let e = d.doc.entity_mut(k).expect("existe");
-            entity_inspector(ui, e, files);
-            // Componentes como JSON (con aviso si no se puede leer).
-            let comps = e.get("componentes").cloned().unwrap_or_else(|| json!({}));
-            let print = comps.to_string();
-            let key = (d.rel.clone(), k, print.clone());
-            if self.comp_for.as_ref() != Some(&key) {
-                self.comp_text = json_fmt::to_pretty(&comps);
-                self.comp_error = None;
-                self.comp_for = Some(key);
-            }
-            ui.label("Componentes (JSON):");
-            let r = ui.add(
-                egui::TextEdit::multiline(&mut self.comp_text)
-                    .code_editor()
-                    .desired_rows(6)
-                    .desired_width(f32::INFINITY),
-            );
-            if r.changed() {
-                match serde_json::from_str::<Value>(&self.comp_text) {
-                    Ok(Value::Object(map)) => {
-                        self.comp_error = None;
-                        let new = Value::Object(map);
-                        if map_is_empty(&new) {
-                            e.shift_remove("componentes");
-                        } else {
-                            e.insert("componentes".into(), new.clone());
-                        }
-                        self.comp_for = Some((d.rel.clone(), k, new.to_string()));
-                    }
-                    Ok(_) => self.comp_error = Some("debe ser un objeto { ... }".to_owned()),
-                    Err(err) => self.comp_error = Some(crate::check::json_error_es(&err)),
-                }
-            }
-            if let Some(err) = &self.comp_error {
-                ui.label(RichText::new(err).small().color(theme::error()));
-            }
-            let copy = Value::Object(e.clone());
             let (mut duplicate, mut remove) = (false, false);
             ui.horizontal(|ui| {
-                duplicate = ui.button("Duplicar").clicked();
-                remove = icons::button(ui, Icon::Trash, "Quitar", icons::ButtonStyle::Normal)
-                    .on_hover_text("Supr")
-                    .clicked();
+                ui.heading("Inspector");
+                ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                    remove = icons::button(ui, Icon::Trash, "Quitar", ButtonStyle::Normal)
+                        .on_hover_text("Supr")
+                        .clicked();
+                    duplicate = ui.button("Duplicar").on_hover_text("Ctrl+D").clicked();
+                });
             });
+            let scene_rel = d.rel.clone();
+            let e = d.doc.entity_mut(k).expect("existe");
+            let copy = Value::Object(e.clone());
+            entity_inspector(ui, e, files);
+            ui.add_space(4.0);
+
+            let inherited_script = e
+                .get("prefab")
+                .and_then(Value::as_str)
+                .and_then(|p| inspector::resolve_prefab_script(root, p));
+            let suggested_stem = suggested_stem_for(&Value::Object(e.clone()));
+            let mut comps = e
+                .get("componentes")
+                .and_then(Value::as_object)
+                .cloned()
+                .unwrap_or_default();
+
+            let (vis_changed, action) = inspector::visual_components_ui(
+                ui,
+                root,
+                &mut comps,
+                inherited_script.as_deref(),
+                &suggested_stem,
+                files,
+                &mut self.new_tag_buf,
+            );
+            if vis_changed {
+                if comps.is_empty() {
+                    e.shift_remove("componentes");
+                } else {
+                    e.insert("componentes".into(), Value::Object(comps.clone()));
+                }
+            }
+            if let Some(act) = action {
+                match act {
+                    InspectorAction::OpenScript(rel) => {
+                        self.script_request = Some(MapScriptRequest::Open(rel));
+                    }
+                    InspectorAction::CreateScript {
+                        stem,
+                        template_kind,
+                    } => {
+                        self.script_request = Some(MapScriptRequest::CreateForEntity {
+                            scene_rel,
+                            entity_index: k,
+                            stem,
+                            template_kind,
+                        });
+                    }
+                }
+            }
+
+            // Sección JSON avanzado (colapsada por defecto para mantener el HUD limpio).
+            ui.add_space(4.0);
+            egui::CollapsingHeader::new(RichText::new("JSON avanzado").small().color(theme::dim()))
+                .id_salt(("json_avanzado", &d.rel, k))
+                .default_open(false)
+                .show(ui, |ui| {
+                    let comps_val = e.get("componentes").cloned().unwrap_or_else(|| json!({}));
+                    let print = comps_val.to_string();
+                    let key = (d.rel.clone(), k, print);
+                    if self.comp_for.as_ref() != Some(&key) {
+                        self.comp_text = json_fmt::to_pretty(&comps_val);
+                        self.comp_error = None;
+                        self.comp_for = Some(key);
+                    }
+                    let r = ui.add(
+                        egui::TextEdit::multiline(&mut self.comp_text)
+                            .code_editor()
+                            .desired_rows(6)
+                            .desired_width(f32::INFINITY),
+                    );
+                    if r.changed() {
+                        match serde_json::from_str::<Value>(&self.comp_text) {
+                            Ok(Value::Object(map)) => {
+                                self.comp_error = None;
+                                let new = Value::Object(map);
+                                if map_is_empty(&new) {
+                                    e.shift_remove("componentes");
+                                } else {
+                                    e.insert("componentes".into(), new.clone());
+                                }
+                                self.comp_for = Some((d.rel.clone(), k, new.to_string()));
+                            }
+                            Ok(_) => self.comp_error = Some("debe ser un objeto { ... }".to_owned()),
+                            Err(err) => self.comp_error = Some(crate::check::json_error_es(&err)),
+                        }
+                    }
+                    if let Some(err) = &self.comp_error {
+                        ui.label(RichText::new(err).small().color(theme::error()));
+                    }
+                });
+
             if duplicate {
                 let mut copy = copy;
                 if let Some(p) = entity_pos(&copy) {
@@ -1452,11 +2367,29 @@ impl MapTab {
     }
 }
 
+fn suggested_stem_for(e: &Value) -> String {
+    let raw = e
+        .get("nombre")
+        .and_then(Value::as_str)
+        .or_else(|| e.get("prefab").and_then(Value::as_str))
+        .unwrap_or("objeto");
+    let clean: String = raw
+        .to_lowercase()
+        .chars()
+        .map(|c| if c.is_alphanumeric() || c == '_' { c } else { '_' })
+        .collect();
+    if valid_name(&clean) {
+        clean
+    } else {
+        "objeto".to_owned()
+    }
+}
+
 fn map_is_empty(v: &Value) -> bool {
     v.as_object().is_some_and(serde_json::Map::is_empty)
 }
 
-/// Posición de una entidad ("posicion": [x, y]).
+/// Posición de una entidad (`"posicion": [x, y]`).
 fn entity_pos(e: &Value) -> Option<[f32; 2]> {
     let a = e.get("posicion")?.as_array()?;
     Some([a.first()?.as_f64()? as f32, a.get(1)?.as_f64()? as f32])

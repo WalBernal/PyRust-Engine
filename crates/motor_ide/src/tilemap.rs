@@ -78,6 +78,8 @@ impl LegendEntry {
 pub struct SceneDoc {
     /// El JSON completo (lo que no es el tilemap se guarda tal cual).
     pub value: Value,
+    /// ¿La escena tiene un bloque `"tilemap"`? (Si es `false`, es una escena libre de entidades.)
+    pub has_tilemap: bool,
     /// Hoja de tiles (`tilemap.imagen`).
     pub image: String,
     /// Tamaño de un tile en la hoja.
@@ -89,12 +91,18 @@ pub struct SceneDoc {
 }
 
 impl SceneDoc {
-    /// Interpreta una escena. Falla si no tiene `tilemap` o este no es válido.
+    /// Interpreta una escena (con tilemap o libre, solo con entidades).
     pub fn from_value(value: Value) -> Result<Self, String> {
-        let tilemap = value
-            .get("tilemap")
-            .and_then(Value::as_object)
-            .ok_or("esta escena no tiene tilemap")?;
+        let Some(tilemap) = value.get("tilemap").and_then(Value::as_object) else {
+            return Ok(Self {
+                value,
+                has_tilemap: false,
+                image: String::new(),
+                tile: [16, 16],
+                legend: Vec::new(),
+                rows: vec![vec![EMPTY; 24]; 14],
+            });
+        };
         let image = tilemap
             .get("imagen")
             .and_then(Value::as_str)
@@ -153,6 +161,7 @@ impl SceneDoc {
             .collect();
         Ok(Self {
             value,
+            has_tilemap: true,
             image,
             tile,
             legend,
@@ -300,6 +309,9 @@ impl SceneDoc {
 
     /// Caracteres del mapa que no están en la leyenda (el motor daría error).
     pub fn unknown_keys(&self) -> Vec<char> {
+        if !self.has_tilemap {
+            return Vec::new();
+        }
         let mut out = Vec::new();
         for &c in self.rows.iter().flatten() {
             if c != EMPTY && c != ' ' && self.entry(c).is_none() && !out.contains(&c) {
@@ -401,7 +413,9 @@ impl SceneDoc {
     /// El JSON completo con la leyenda y las filas actuales.
     pub fn to_value(&self) -> Value {
         let mut value = self.value.clone();
-        if let Some(tilemap) = value.get_mut("tilemap").and_then(Value::as_object_mut) {
+        if self.has_tilemap
+            && let Some(tilemap) = value.get_mut("tilemap").and_then(Value::as_object_mut)
+        {
             tilemap.insert("imagen".into(), self.image.clone().into());
             tilemap.insert("tile".into(), json!(self.tile));
             let legend: Map<String, Value> = self
@@ -528,5 +542,21 @@ mod tests {
         assert_eq!(doc.rows[1], vec!['#', '.', '.', '.', '#']);
         assert!(doc.entry('#').unwrap().solid);
         assert!(doc.unknown_keys().is_empty());
+    }
+
+    #[test]
+    fn escena_sin_tilemap() {
+        let raw = json!({
+            "nombre": "Menú",
+            "fondo": "#10121a",
+            "entidades": [{ "nombre": "menu", "componentes": { "script": "menu.Menu" } }]
+        });
+        let mut doc = SceneDoc::from_value(raw).unwrap();
+        assert!(!doc.has_tilemap);
+        assert_eq!(doc.entity_count(), 1);
+        doc.add_entity(json!({ "prefab": "boton", "posicion": [40.0, 20.0] }));
+        let out = doc.to_value();
+        assert!(out.get("tilemap").is_none());
+        assert_eq!(out["entidades"].as_array().unwrap().len(), 2);
     }
 }

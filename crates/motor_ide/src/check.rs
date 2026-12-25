@@ -22,6 +22,17 @@ pub enum Severity {
     Warning,
 }
 
+/// Una corrección automática de 1 clic para un problema.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct QuickFix {
+    /// Etiqueta del botón (ej. `"Corregir → vector"`).
+    pub label: String,
+    /// Texto equivocado en esa línea.
+    pub old_text: String,
+    /// Texto correcto que lo sustituye.
+    pub new_text: String,
+}
+
 /// Un problema en un archivo.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Problem {
@@ -35,6 +46,8 @@ pub struct Problem {
     pub message: String,
     /// Gravedad.
     pub severity: Severity,
+    /// Corrección rápida de 1 clic, si se conoce.
+    pub fix: Option<QuickFix>,
 }
 
 /// Compila un script sin ejecutarlo: `(código, archivo)` →
@@ -61,22 +74,40 @@ pub fn check_script(
             column,
             message,
             severity: Severity::Error,
+            fix: None,
         });
         // Con un error de sintaxis lo demás no es fiable.
         return out;
     }
     for (line, column, message) in api.unknown_members(text) {
+        let fix = extract_typo_fix(&message);
         out.push(Problem {
             rel: rel.to_owned(),
             line,
             column,
             message,
             severity: Severity::Error,
+            fix,
         });
     }
     out.extend(missing_files_in_strings(rel, text, root, files));
     out.extend(forbidden_imports(rel, text, files));
     out
+}
+
+/// Extrae una corrección rápida de mensajes `"X no tiene 'mal'. ¿Quisiste decir 'bien'?"`.
+fn extract_typo_fix(message: &str) -> Option<QuickFix> {
+    let (_, after_no) = message.split_once("no tiene '")?;
+    let (bad, rest) = after_no.split_once("'. ¿Quisiste decir '")?;
+    let (good, _) = rest.split_once("'?")?;
+    if bad.is_empty() || good.is_empty() {
+        return None;
+    }
+    Some(QuickFix {
+        label: format!("Corregir → {good}"),
+        old_text: bad.to_owned(),
+        new_text: good.to_owned(),
+    })
 }
 
 /// Modo aula: `import` de módulos que no están en la lista de `proyecto.json`.
@@ -122,6 +153,7 @@ fn forbidden_imports(rel: &str, text: &str, files: &ProjectFiles) -> Vec<Problem
                     list.join(", ")
                 ),
                 severity: Severity::Error,
+                fix: None,
             });
         }
     }
@@ -162,16 +194,23 @@ fn missing_files_in_strings(
                 column,
                 message: format!("no existe el archivo «{inner}»"),
                 severity: Severity::Warning,
+                fix: None,
             });
         }
         let spawn = before.trim_end().ends_with("spawn(");
         if spawn && !inner.is_empty() && !files.prefabs.iter().any(|p| p == inner) {
+            let fix = closest(inner, files.prefabs.iter().map(String::as_str)).map(|s| QuickFix {
+                label: format!("Corregir → {s}"),
+                old_text: inner.to_owned(),
+                new_text: s.to_owned(),
+            });
             out.push(Problem {
                 rel: rel.to_owned(),
                 line,
                 column,
                 message: missing_prefab(inner, files),
                 severity: Severity::Warning,
+                fix,
             });
         }
     }
@@ -227,6 +266,7 @@ fn problem(rel: &str, line: usize, message: String, severity: Severity) -> Probl
         column: 0,
         message,
         severity,
+        fix: None,
     }
 }
 
@@ -241,6 +281,7 @@ pub fn check_json(rel: &str, text: &str, root: &Path, files: &ProjectFiles) -> V
                 column: e.column(),
                 message: json_error_es(&e),
                 severity: Severity::Error,
+                fix: None,
             }];
         }
     };

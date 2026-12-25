@@ -90,6 +90,30 @@ pub enum Icon {
     Sparkle,
     /// Exportar (flecha que sale de una bandeja).
     Export,
+    /// Ajustes / engranaje.
+    Settings,
+    /// Ojo (gizmos / hitboxes).
+    Eye,
+    /// Rayo (recarga en caliente / corrección rápida / en vivo).
+    Bolt,
+    /// Libro (guía / misiones).
+    Book,
+    /// Vista dividida (escena + código).
+    Split,
+    /// Círculo / elipse.
+    Circle,
+    /// Simetría / espejo horizontal.
+    Symmetry,
+    /// Voltear horizontalmente.
+    FlipH,
+    /// Voltear verticalmente.
+    FlipV,
+    /// Cámara (encuadre).
+    Camera,
+    /// Flecha abajo (colapsar).
+    ChevronDown,
+    /// Flecha arriba (expandir).
+    ChevronUp,
 }
 
 /// Dibuja `icon` dentro de `rect`.
@@ -490,6 +514,97 @@ pub fn paint(painter: &egui::Painter, rect: Rect, icon: Icon, color: Color32) {
                 stroke,
             ));
         }
+        Icon::Settings => {
+            shapes.push(Shape::circle_stroke(p(8.0, 8.0), 3.6 * s / 16.0, stroke));
+            for k in 0..8 {
+                let a = k as f32 * std::f32::consts::TAU / 8.0;
+                let d = vec2(a.cos(), a.sin());
+                shapes.push(Shape::line_segment(
+                    [
+                        p(8.0, 8.0) + d * 4.5 * s / 16.0,
+                        p(8.0, 8.0) + d * 6.8 * s / 16.0,
+                    ],
+                    stroke,
+                ));
+            }
+        }
+        Icon::Eye => {
+            shapes.push(Shape::line(
+                vec![p(1.5, 8.0), p(5.0, 4.0), p(11.0, 4.0), p(14.5, 8.0)],
+                stroke,
+            ));
+            shapes.push(Shape::line(
+                vec![p(1.5, 8.0), p(5.0, 12.0), p(11.0, 12.0), p(14.5, 8.0)],
+                stroke,
+            ));
+            shapes.push(Shape::circle_filled(p(8.0, 8.0), 2.3 * s / 16.0, color));
+        }
+        Icon::Bolt => {
+            shapes.push(poly(vec![p(9.5, 1.5), p(3.0, 9.0), p(8.0, 9.0)]));
+            shapes.push(poly(vec![p(6.5, 14.5), p(13.0, 7.0), p(8.0, 7.0)]));
+        }
+        Icon::Book => {
+            shapes.push(outline(vec![
+                p(2.0, 2.5),
+                p(8.0, 3.5),
+                p(8.0, 13.5),
+                p(2.0, 12.5),
+            ]));
+            shapes.push(outline(vec![
+                p(14.0, 2.5),
+                p(8.0, 3.5),
+                p(8.0, 13.5),
+                p(14.0, 12.5),
+            ]));
+        }
+        Icon::Split => {
+            shapes.push(Shape::rect_stroke(
+                r(1.5, 2.5, 14.5, 13.5),
+                1.5,
+                stroke,
+                egui::StrokeKind::Inside,
+            ));
+            shapes.push(line(p(8.0, 2.5), p(8.0, 13.5)));
+        }
+        Icon::Circle => {
+            shapes.push(Shape::circle_stroke(p(8.0, 8.0), 5.6 * s / 16.0, stroke));
+        }
+        Icon::Symmetry => {
+            shapes.push(Shape::line_segment([p(8.0, 1.5), p(8.0, 14.5)], thin));
+            shapes.push(poly(vec![p(2.0, 8.0), p(6.0, 4.0), p(6.0, 12.0)]));
+            shapes.push(outline(vec![p(14.0, 8.0), p(10.0, 4.0), p(10.0, 12.0)]));
+        }
+        Icon::FlipH => {
+            shapes.push(poly(vec![p(2.0, 8.0), p(6.0, 4.5), p(6.0, 11.5)]));
+            shapes.push(poly(vec![p(14.0, 8.0), p(10.0, 4.5), p(10.0, 11.5)]));
+            shapes.push(line(p(5.5, 8.0), p(10.5, 8.0)));
+        }
+        Icon::FlipV => {
+            shapes.push(poly(vec![p(8.0, 2.0), p(4.5, 6.0), p(11.5, 6.0)]));
+            shapes.push(poly(vec![p(8.0, 14.0), p(4.5, 10.0), p(11.5, 10.0)]));
+            shapes.push(line(p(8.0, 5.5), p(8.0, 10.5)));
+        }
+        Icon::Camera => {
+            shapes.push(Shape::rect_stroke(
+                r(1.5, 4.0, 11.0, 12.5),
+                1.5,
+                stroke,
+                egui::StrokeKind::Inside,
+            ));
+            shapes.push(poly(vec![p(11.0, 7.0), p(14.5, 4.5), p(14.5, 12.0), p(11.0, 9.5)]));
+        }
+        Icon::ChevronDown => {
+            shapes.push(Shape::line(
+                vec![p(3.5, 5.5), p(8.0, 10.5), p(12.5, 5.5)],
+                stroke,
+            ));
+        }
+        Icon::ChevronUp => {
+            shapes.push(Shape::line(
+                vec![p(3.5, 10.5), p(8.0, 5.5), p(12.5, 10.5)],
+                stroke,
+            ));
+        }
     }
     painter.extend(shapes);
 }
@@ -514,16 +629,36 @@ pub fn show(ui: &mut Ui, icon: Icon, color: Color32) -> Response {
     response
 }
 
-/// Botón con icono y texto (o solo icono si `text` está vacío).
+/// Punto con pulso suave estilo HUD de videojuego (para indicar «en marcha»).
+pub fn pulse_dot(ui: &mut Ui, color: Color32) {
+    let (rect, _) = ui.allocate_exact_size(vec2(14.0, 14.0), Sense::hover());
+    let t = ui.input(|i| i.time) as f32;
+    let pulse = 0.5 + 0.5 * (t * 3.6).sin();
+    let halo_r = 4.0 + pulse * 3.0;
+    ui.painter()
+        .circle_filled(rect.center(), halo_r, color.gamma_multiply(0.28 * (1.0 - pulse * 0.4)));
+    ui.painter().circle_filled(rect.center(), 3.6, color);
+    ui.ctx()
+        .request_repaint_after(std::time::Duration::from_millis(45));
+}
+
+fn lerp_color(a: Color32, b: Color32, t: f32) -> Color32 {
+    let t = t.clamp(0.0, 1.0);
+    let m = |x: u8, y: u8| (x as f32 + (y as f32 - x as f32) * t).round() as u8;
+    Color32::from_rgba_unmultiplied(m(a.r(), b.r()), m(a.g(), b.g()), m(a.b(), b.b()), m(a.a(), b.a()))
+}
+
+/// Botón con icono y texto (con micro-animación de hover y toque táctil al pulsar).
 pub fn button(ui: &mut Ui, icon: Icon, text: &str, style: ButtonStyle) -> Response {
-    let (fill, fg) = match style {
+    let (fill, fg, bevel) = match style {
         ButtonStyle::Normal => (
             ui.visuals().widgets.inactive.weak_bg_fill,
             ui.visuals().text_color(),
+            false,
         ),
-        ButtonStyle::Primary(c) => (c, Color32::BLACK),
-        ButtonStyle::Selected => (theme::accent(), Color32::BLACK),
-        ButtonStyle::Flat => (Color32::TRANSPARENT, ui.visuals().text_color()),
+        ButtonStyle::Primary(c) => (c, Color32::BLACK, true),
+        ButtonStyle::Selected => (theme::accent(), Color32::BLACK, true),
+        ButtonStyle::Flat => (Color32::TRANSPARENT, ui.visuals().text_color(), false),
     };
     let font = egui::TextStyle::Button.resolve(ui.style());
     let icon_size = font.size + 2.0;
@@ -538,26 +673,95 @@ pub fn button(ui: &mut Ui, icon: Icon, text: &str, style: ButtonStyle) -> Respon
     let enabled = ui.is_enabled();
     response.widget_info(|| egui::WidgetInfo::labeled(egui::Role::Button, enabled, text));
     if ui.is_rect_visible(rect) {
-        let hovered = response.hovered();
-        let bg = if hovered && fill != Color32::TRANSPARENT {
-            fill.gamma_multiply(1.15)
-        } else if hovered {
-            ui.visuals().widgets.hovered.weak_bg_fill
+        let hover_t = ui
+            .ctx()
+            .animate_bool_with_time(response.id.with("hov"), response.hovered() && enabled, 0.12);
+        let pressed = response.is_pointer_button_down_on() && enabled;
+        let draw_rect = if pressed {
+            rect.translate(vec2(0.0, 1.0))
         } else {
-            fill
+            rect
         };
+        let target_bg = if fill != Color32::TRANSPARENT {
+            fill.gamma_multiply(1.14)
+        } else {
+            ui.visuals().widgets.hovered.weak_bg_fill
+        };
+        let bg = lerp_color(fill, target_bg, hover_t);
+        if bevel && !pressed {
+            ui.painter().rect_filled(
+                draw_rect.translate(vec2(0.0, 1.8)),
+                CornerRadius::same(6),
+                Color32::from_black_alpha(70),
+            );
+        }
+        ui.painter().rect_filled(draw_rect, CornerRadius::same(6), bg);
+        if hover_t > 0.02 && !bevel {
+            ui.painter().rect_stroke(
+                draw_rect,
+                CornerRadius::same(6),
+                Stroke::new(1.0, theme::accent().gamma_multiply(0.35 * hover_t)),
+                egui::StrokeKind::Inside,
+            );
+        }
+        let icon_rect = Rect::from_min_size(
+            pos2(draw_rect.left() + pad.x, draw_rect.center().y - icon_size / 2.0),
+            Vec2::splat(icon_size),
+        );
+        paint(ui.painter(), icon_rect.shrink(1.5), icon, fg);
+        if let Some(g) = galley {
+            let pos = pos2(icon_rect.right() + 7.0, draw_rect.center().y - g.size().y / 2.0);
+            ui.painter().galley(pos, g, fg);
+        }
+    }
+    response.on_hover_cursor(egui::CursorIcon::PointingHand)
+}
+
+/// Pestaña superior con transición suave y barra luminosa inferior estilo HUD.
+pub fn tab_button(ui: &mut Ui, icon: Icon, text: &str, selected: bool) -> Response {
+    let font = egui::TextStyle::Button.resolve(ui.style());
+    let icon_size = font.size + 1.0;
+    let pad = vec2(11.0, 6.0);
+    let galley_measure = ui
+        .painter()
+        .layout_no_wrap(text.to_owned(), font.clone(), theme::text());
+    let size = vec2(icon_size + 7.0 + galley_measure.size().x, icon_size.max(font.size)) + pad * 2.0;
+    let (rect, response) = ui.allocate_exact_size(size, Sense::click());
+    response.widget_info(|| egui::WidgetInfo::selected(egui::Role::Button, true, selected, text));
+    if ui.is_rect_visible(rect) {
+        let sel_t = ui
+            .ctx()
+            .animate_bool_with_time(response.id.with("sel"), selected, 0.16);
+        let hov_t = ui
+            .ctx()
+            .animate_bool_with_time(response.id.with("hov"), response.hovered(), 0.10);
+        let bg = lerp_color(
+            lerp_color(Color32::TRANSPARENT, theme::surface(), hov_t),
+            theme::accent().gamma_multiply(0.18),
+            sel_t,
+        );
+        let fg = lerp_color(theme::dim(), theme::accent(), sel_t.max(hov_t * 0.45));
+        let text_color = lerp_color(theme::dim(), theme::text(), sel_t.max(hov_t * 0.7));
         ui.painter().rect_filled(rect, CornerRadius::same(6), bg);
+        if sel_t > 0.02 {
+            let bar_w = (rect.width() - 14.0) * sel_t;
+            let cx = rect.center().x;
+            ui.painter().hline(
+                (cx - bar_w * 0.5)..=(cx + bar_w * 0.5),
+                rect.bottom() - 1.5,
+                Stroke::new(2.5, theme::accent()),
+            );
+        }
         let icon_rect = Rect::from_min_size(
             pos2(rect.left() + pad.x, rect.center().y - icon_size / 2.0),
             Vec2::splat(icon_size),
         );
         paint(ui.painter(), icon_rect.shrink(1.5), icon, fg);
-        if let Some(g) = galley {
-            let pos = pos2(icon_rect.right() + 7.0, rect.center().y - g.size().y / 2.0);
-            ui.painter().galley(pos, g, fg);
-        }
+        let galley = ui.painter().layout_no_wrap(text.to_owned(), font, text_color);
+        let pos = pos2(icon_rect.right() + 7.0, rect.center().y - galley.size().y / 2.0);
+        ui.painter().galley(pos, galley, text_color);
     }
-    response
+    response.on_hover_cursor(egui::CursorIcon::PointingHand)
 }
 
 /// Estilo de [`button`].
@@ -573,26 +777,36 @@ pub enum ButtonStyle {
     Flat,
 }
 
-/// Botón cuadrado de herramienta (solo icono; el nombre va en la ayuda).
+/// Botón cuadrado de herramienta (con micro-animación de selección y hover).
 pub fn tool_button(ui: &mut Ui, icon: Icon, selected: bool, tip: &str) -> Response {
     let (rect, response) = ui.allocate_exact_size(Vec2::splat(34.0), Sense::click());
     response.widget_info(|| egui::WidgetInfo::selected(egui::Role::Button, true, selected, tip));
     if ui.is_rect_visible(rect) {
-        let (bg, fg) = if selected {
-            (theme::accent(), Color32::BLACK)
-        } else if response.hovered() {
-            (
-                ui.visuals().widgets.hovered.weak_bg_fill,
-                ui.visuals().text_color(),
-            )
-        } else {
-            (
-                ui.visuals().widgets.inactive.weak_bg_fill,
-                ui.visuals().text_color(),
-            )
-        };
+        let sel_t = ui
+            .ctx()
+            .animate_bool_with_time(response.id.with("sel"), selected, 0.14);
+        let hov_t = ui
+            .ctx()
+            .animate_bool_with_time(response.id.with("hov"), response.hovered(), 0.10);
+        let idle = lerp_color(
+            ui.visuals().widgets.inactive.weak_bg_fill,
+            ui.visuals().widgets.hovered.weak_bg_fill,
+            hov_t,
+        );
+        let bg = lerp_color(idle, theme::accent(), sel_t);
+        let fg = lerp_color(ui.visuals().text_color(), Color32::BLACK, sel_t);
         ui.painter().rect_filled(rect, CornerRadius::same(6), bg);
+        if sel_t > 0.05 {
+            ui.painter().rect_stroke(
+                rect,
+                CornerRadius::same(6),
+                Stroke::new(1.5, theme::accent().gamma_multiply(0.9)),
+                egui::StrokeKind::Outside,
+            );
+        }
         paint(ui.painter(), rect.shrink(8.0), icon, fg);
     }
-    response.on_hover_text(tip)
+    response
+        .on_hover_cursor(egui::CursorIcon::PointingHand)
+        .on_hover_text(tip)
 }

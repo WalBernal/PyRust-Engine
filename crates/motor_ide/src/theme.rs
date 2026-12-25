@@ -1,16 +1,29 @@
 //! Colores, tipografía y paleta del IDE (tema oscuro y claro).
 
-use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU32, Ordering};
 
 use egui::{Color32, FontFamily, FontId, TextStyle};
 
 use crate::highlight::Kind;
 
 static LIGHT: AtomicBool = AtomicBool::new(false);
+static CODE_SIZE_BITS: AtomicU32 = AtomicU32::new(CODE_SIZE.to_bits());
 
 /// ¿Está activo el tema claro?
 pub fn is_light() -> bool {
     LIGHT.load(Ordering::Relaxed)
+}
+
+/// Tamaño actual de la fuente del editor de código (ajustable con `Ctrl+` / `Ctrl-`).
+pub fn code_size() -> f32 {
+    f32::from_bits(CODE_SIZE_BITS.load(Ordering::Relaxed)).clamp(10.0, 28.0)
+}
+
+/// Cambia el tamaño de fuente del editor de código.
+pub fn set_code_size(size: f32) -> f32 {
+    let clamped = size.clamp(10.0, 28.0);
+    CODE_SIZE_BITS.store(clamped.to_bits(), Ordering::Relaxed);
+    clamped
 }
 
 const fn rgb(r: u8, g: u8, b: u8) -> Color32 {
@@ -23,27 +36,39 @@ fn pick(dark: Color32, light: Color32) -> Color32 {
 
 /// Fondo general (barras de arriba y abajo).
 pub fn bg() -> Color32 {
-    pick(rgb(0x17, 0x19, 0x26), rgb(0xe4, 0xe7, 0xef))
+    pick(rgb(0x13, 0x16, 0x22), rgb(0xe4, 0xe7, 0xef))
 }
 /// Fondo de los paneles.
 pub fn panel() -> Color32 {
-    pick(rgb(0x1f, 0x22, 0x33), rgb(0xf3, 0xf4, 0xf8))
+    pick(rgb(0x1b, 0x1f, 0x2e), rgb(0xf3, 0xf4, 0xf8))
+}
+/// Superficie elevada (cápsulas, HUD flotante, tarjetas activas).
+pub fn surface() -> Color32 {
+    pick(rgb(0x24, 0x29, 0x3d), rgb(0xe9, 0xec, 0xf4))
+}
+/// Borde sutil de tarjetas y cápsulas HUD.
+pub fn border() -> Color32 {
+    pick(rgb(0x32, 0x38, 0x52), rgb(0xcf, 0xd4, 0xe2))
 }
 /// Fondo del editor de código y de los lienzos.
 pub fn editor() -> Color32 {
-    pick(rgb(0x13, 0x15, 0x20), rgb(0xff, 0xff, 0xff))
+    pick(rgb(0x10, 0x12, 0x1c), rgb(0xff, 0xff, 0xff))
 }
 /// Color de acento (pestaña activa, selección).
 pub fn accent() -> Color32 {
     pick(rgb(0xff, 0xb0, 0x2e), rgb(0xd9, 0x7a, 0x00))
 }
+/// Color secundario estilo estudio (cian eléctrico para gizmos, datos en vivo y recarga).
+pub fn cyan() -> Color32 {
+    pick(rgb(0x3a, 0xd1, 0xe0), rgb(0x00, 0x86, 0x99))
+}
 /// Texto secundario.
 pub fn dim() -> Color32 {
-    pick(rgb(0x7d, 0x83, 0xa3), rgb(0x67, 0x6d, 0x8a))
+    pick(rgb(0x7d, 0x85, 0xa8), rgb(0x67, 0x6d, 0x8a))
 }
 /// Texto normal.
 pub fn text() -> Color32 {
-    pick(rgb(0xdc, 0xdf, 0xec), rgb(0x1d, 0x20, 0x30))
+    pick(rgb(0xe2, 0xe5, 0xf2), rgb(0x1d, 0x20, 0x30))
 }
 /// Errores.
 pub fn error() -> Color32 {
@@ -55,19 +80,19 @@ pub fn warning() -> Color32 {
 }
 /// Mensajes correctos y botón de ejecutar.
 pub fn ok() -> Color32 {
-    pick(rgb(0x7d, 0xe0, 0x8e), rgb(0x2b, 0xa0, 0x48))
+    pick(rgb(0x6e, 0xe7, 0x87), rgb(0x2b, 0xa0, 0x48))
 }
 /// Color de fondo sobre el que se dibuja un icono de color `_c` (para huecos).
 pub fn bg_for(_c: Color32) -> Color32 {
     panel()
 }
 
-/// Tamaño de letra del código.
+/// Tamaño de letra del código por defecto.
 pub const CODE_SIZE: f32 = 15.0;
 
 /// Fuente del código.
 pub fn code_font() -> FontId {
-    FontId::new(CODE_SIZE, FontFamily::Monospace)
+    FontId::new(code_size(), FontFamily::Monospace)
 }
 
 /// Color de cada tipo de token del resaltado.
