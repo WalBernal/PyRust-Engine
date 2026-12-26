@@ -648,6 +648,132 @@ fn lerp_color(a: Color32, b: Color32, t: f32) -> Color32 {
     Color32::from_rgba_unmultiplied(m(a.r(), b.r()), m(a.g(), b.g()), m(a.b(), b.b()), m(a.a(), b.a()))
 }
 
+/// Dibuja las 4 esquinas en escuadra (*brackets*) estilo visor HUD de videojuego.
+pub fn paint_hud_brackets(
+    painter: &egui::Painter,
+    rect: Rect,
+    color: Color32,
+    len: f32,
+    thickness: f32,
+) {
+    let s = Stroke::new(thickness, color);
+    let (l, r, t, b) = (rect.left(), rect.right(), rect.top(), rect.bottom());
+    // Arriba-izquierda
+    painter.line_segment([pos2(l, t + len), pos2(l, t)], s);
+    painter.line_segment([pos2(l, t), pos2(l + len, t)], s);
+    // Arriba-derecha
+    painter.line_segment([pos2(r - len, t), pos2(r, t)], s);
+    painter.line_segment([pos2(r, t), pos2(r, t + len)], s);
+    // Abajo-izquierda
+    painter.line_segment([pos2(l, b - len), pos2(l, b)], s);
+    painter.line_segment([pos2(l, b), pos2(l + len, b)], s);
+    // Abajo-derecha
+    painter.line_segment([pos2(r - len, b), pos2(r, b)], s);
+    painter.line_segment([pos2(r, b), pos2(r, b - len)], s);
+}
+
+/// Emblema geométrico «MOTOR» clicable para volver a la bienvenida.
+pub fn brand_badge(ui: &mut Ui) -> Response {
+    let size = vec2(32.0, 32.0);
+    let (rect, response) = ui.allocate_exact_size(size, Sense::click());
+    response.widget_info(|| egui::WidgetInfo::labeled(egui::Role::Button, true, "Inicio"));
+    if ui.is_rect_visible(rect) {
+        let hov = ui
+            .ctx()
+            .animate_bool_with_time(response.id.with("bh"), response.hovered(), 0.14);
+        let c = rect.center();
+        let bg = lerp_color(theme::surface(), theme::accent().gamma_multiply(0.24), hov);
+        ui.painter().rect_filled(rect, CornerRadius::same(8), bg);
+        ui.painter().rect_stroke(
+            rect,
+            CornerRadius::same(8),
+            Stroke::new(
+                1.0 + hov * 0.6,
+                lerp_color(theme::border(), theme::accent(), 0.45 + 0.55 * hov),
+            ),
+            egui::StrokeKind::Inside,
+        );
+        if hov > 0.55 {
+            paint(ui.painter(), rect.shrink(7.0), Icon::Home, theme::accent());
+        } else {
+            // Diamante interior + núcleo cian (emblema del motor).
+            let r = 8.0;
+            ui.painter().add(Shape::convex_polygon(
+                vec![
+                    pos2(c.x, c.y - r),
+                    pos2(c.x + r, c.y),
+                    pos2(c.x, c.y + r),
+                    pos2(c.x - r, c.y),
+                ],
+                theme::accent().gamma_multiply(0.22 + 0.25 * hov),
+                Stroke::new(1.6, theme::accent()),
+            ));
+            ui.painter()
+                .circle_filled(c, 2.6 + hov * 0.6, theme::accent());
+        }
+    }
+    response.on_hover_cursor(egui::CursorIcon::PointingHand)
+}
+
+/// Botón arcade principal de ejecución con halo luminoso, relieve 3D y pulso al pasar el ratón.
+pub fn play_button(ui: &mut Ui, icon: Icon, text: &str, color: Color32) -> Response {
+    let font = egui::FontId::proportional(14.5);
+    let icon_size = 16.0;
+    let galley = ui
+        .painter()
+        .layout_no_wrap(text.to_owned(), font.clone(), Color32::from_rgb(8, 16, 14));
+    let pad = vec2(14.0, 7.0);
+    let size = vec2(icon_size + 7.0 + galley.size().x, icon_size) + pad * 2.0;
+    let (rect, response) = ui.allocate_exact_size(size, Sense::click());
+    let enabled = ui.is_enabled();
+    response.widget_info(|| egui::WidgetInfo::labeled(egui::Role::Button, enabled, text));
+    if ui.is_rect_visible(rect) {
+        let hov = ui
+            .ctx()
+            .animate_bool_with_time(response.id.with("phov"), response.hovered() && enabled, 0.14);
+        let pressed = response.is_pointer_button_down_on() && enabled;
+        let draw_rect = if pressed {
+            rect.translate(vec2(0.0, 1.5))
+        } else {
+            rect
+        };
+        // Aura exterior estilo botón HUD de videojuego.
+        let glow_alpha = 0.16 + 0.26 * hov;
+        ui.painter().rect_filled(
+            draw_rect.expand(2.5 + hov * 1.5),
+            CornerRadius::same(11),
+            color.gamma_multiply(glow_alpha),
+        );
+        if !pressed {
+            ui.painter().rect_filled(
+                draw_rect.translate(vec2(0.0, 2.2)),
+                CornerRadius::same(8),
+                color.gamma_multiply(0.45),
+            );
+        }
+        let fill = lerp_color(color, color.gamma_multiply(1.15), hov);
+        ui.painter().rect_filled(draw_rect, CornerRadius::same(8), fill);
+        // Brillo especular superior sutil.
+        ui.painter().hline(
+            (draw_rect.left() + 8.0)..=(draw_rect.right() - 8.0),
+            draw_rect.top() + 1.5,
+            Stroke::new(1.2, Color32::from_white_alpha(120)),
+        );
+        let fg = Color32::from_rgb(8, 16, 14);
+        let icon_rect = Rect::from_min_size(
+            pos2(draw_rect.left() + pad.x, draw_rect.center().y - icon_size / 2.0),
+            Vec2::splat(icon_size),
+        );
+        paint(ui.painter(), icon_rect.shrink(1.2), icon, fg);
+        let pos = pos2(
+            icon_rect.right() + 7.0,
+            draw_rect.center().y - galley.size().y / 2.0,
+        );
+        ui.painter().galley(pos, galley, fg);
+    }
+    response.on_hover_cursor(egui::CursorIcon::PointingHand)
+}
+
 /// Botón con icono y texto (con micro-animación de hover y toque táctil al pulsar).
 pub fn button(ui: &mut Ui, icon: Icon, text: &str, style: ButtonStyle) -> Response {
     let (fill, fg, bevel) = match style {
@@ -656,8 +782,8 @@ pub fn button(ui: &mut Ui, icon: Icon, text: &str, style: ButtonStyle) -> Respon
             ui.visuals().text_color(),
             false,
         ),
-        ButtonStyle::Primary(c) => (c, Color32::BLACK, true),
-        ButtonStyle::Selected => (theme::accent(), Color32::BLACK, true),
+        ButtonStyle::Primary(c) => (c, Color32::from_rgb(10, 14, 22), true),
+        ButtonStyle::Selected => (theme::accent(), Color32::from_rgb(10, 14, 22), true),
         ButtonStyle::Flat => (Color32::TRANSPARENT, ui.visuals().text_color(), false),
     };
     let font = egui::TextStyle::Button.resolve(ui.style());
@@ -691,16 +817,16 @@ pub fn button(ui: &mut Ui, icon: Icon, text: &str, style: ButtonStyle) -> Respon
         if bevel && !pressed {
             ui.painter().rect_filled(
                 draw_rect.translate(vec2(0.0, 1.8)),
-                CornerRadius::same(6),
-                Color32::from_black_alpha(70),
+                CornerRadius::same(7),
+                Color32::from_black_alpha(95),
             );
         }
-        ui.painter().rect_filled(draw_rect, CornerRadius::same(6), bg);
+        ui.painter().rect_filled(draw_rect, CornerRadius::same(7), bg);
         if hover_t > 0.02 && !bevel {
             ui.painter().rect_stroke(
                 draw_rect,
-                CornerRadius::same(6),
-                Stroke::new(1.0, theme::accent().gamma_multiply(0.35 * hover_t)),
+                CornerRadius::same(7),
+                Stroke::new(1.0, theme::accent().gamma_multiply(0.45 * hover_t)),
                 egui::StrokeKind::Inside,
             );
         }
@@ -717,15 +843,18 @@ pub fn button(ui: &mut Ui, icon: Icon, text: &str, style: ButtonStyle) -> Respon
     response.on_hover_cursor(egui::CursorIcon::PointingHand)
 }
 
-/// Pestaña superior con transición suave y barra luminosa inferior estilo HUD.
+/// Pestaña superior segmentada con cápsula luminosa animada estilo HUD de juego.
 pub fn tab_button(ui: &mut Ui, icon: Icon, text: &str, selected: bool) -> Response {
     let font = egui::TextStyle::Button.resolve(ui.style());
-    let icon_size = font.size + 1.0;
-    let pad = vec2(11.0, 6.0);
+    let icon_size = font.size + 1.5;
+    let pad = vec2(12.0, 6.0);
     let galley_measure = ui
         .painter()
         .layout_no_wrap(text.to_owned(), font.clone(), theme::text());
-    let size = vec2(icon_size + 7.0 + galley_measure.size().x, icon_size.max(font.size)) + pad * 2.0;
+    let size = vec2(
+        icon_size + 7.0 + galley_measure.size().x,
+        icon_size.max(font.size),
+    ) + pad * 2.0;
     let (rect, response) = ui.allocate_exact_size(size, Sense::click());
     response.widget_info(|| egui::WidgetInfo::selected(egui::Role::Button, true, selected, text));
     if ui.is_rect_visible(rect) {
@@ -736,20 +865,26 @@ pub fn tab_button(ui: &mut Ui, icon: Icon, text: &str, selected: bool) -> Respon
             .ctx()
             .animate_bool_with_time(response.id.with("hov"), response.hovered(), 0.10);
         let bg = lerp_color(
-            lerp_color(Color32::TRANSPARENT, theme::surface(), hov_t),
-            theme::accent().gamma_multiply(0.18),
+            lerp_color(Color32::TRANSPARENT, theme::border().gamma_multiply(0.55), hov_t),
+            theme::accent().gamma_multiply(0.20),
             sel_t,
         );
-        let fg = lerp_color(theme::dim(), theme::accent(), sel_t.max(hov_t * 0.45));
-        let text_color = lerp_color(theme::dim(), theme::text(), sel_t.max(hov_t * 0.7));
-        ui.painter().rect_filled(rect, CornerRadius::same(6), bg);
+        let fg = lerp_color(theme::dim(), theme::accent(), sel_t.max(hov_t * 0.5));
+        let text_color = lerp_color(theme::dim(), theme::text(), sel_t.max(hov_t * 0.75));
+        ui.painter().rect_filled(rect, CornerRadius::same(8), bg);
         if sel_t > 0.02 {
-            let bar_w = (rect.width() - 14.0) * sel_t;
+            ui.painter().rect_stroke(
+                rect,
+                CornerRadius::same(8),
+                Stroke::new(1.1, theme::accent().gamma_multiply(0.75 * sel_t)),
+                egui::StrokeKind::Inside,
+            );
+            let bar_w = (rect.width() - 18.0) * sel_t;
             let cx = rect.center().x;
             ui.painter().hline(
                 (cx - bar_w * 0.5)..=(cx + bar_w * 0.5),
                 rect.bottom() - 1.5,
-                Stroke::new(2.5, theme::accent()),
+                Stroke::new(2.2, theme::accent()),
             );
         }
         let icon_rect = Rect::from_min_size(
@@ -758,7 +893,10 @@ pub fn tab_button(ui: &mut Ui, icon: Icon, text: &str, selected: bool) -> Respon
         );
         paint(ui.painter(), icon_rect.shrink(1.5), icon, fg);
         let galley = ui.painter().layout_no_wrap(text.to_owned(), font, text_color);
-        let pos = pos2(icon_rect.right() + 7.0, rect.center().y - galley.size().y / 2.0);
+        let pos = pos2(
+            icon_rect.right() + 7.0,
+            rect.center().y - galley.size().y / 2.0,
+        );
         ui.painter().galley(pos, galley, text_color);
     }
     response.on_hover_cursor(egui::CursorIcon::PointingHand)
@@ -769,7 +907,7 @@ pub fn tab_button(ui: &mut Ui, icon: Icon, text: &str, selected: bool) -> Respon
 pub enum ButtonStyle {
     /// Botón normal.
     Normal,
-    /// Botón destacado con ese color de fondo (texto negro).
+    /// Botón destacado con ese color de fondo (texto oscuro).
     Primary(Color32),
     /// Seleccionado (pestaña o herramienta activa).
     Selected,
@@ -794,12 +932,12 @@ pub fn tool_button(ui: &mut Ui, icon: Icon, selected: bool, tip: &str) -> Respon
             hov_t,
         );
         let bg = lerp_color(idle, theme::accent(), sel_t);
-        let fg = lerp_color(ui.visuals().text_color(), Color32::BLACK, sel_t);
-        ui.painter().rect_filled(rect, CornerRadius::same(6), bg);
+        let fg = lerp_color(ui.visuals().text_color(), Color32::from_rgb(10, 14, 22), sel_t);
+        ui.painter().rect_filled(rect, CornerRadius::same(7), bg);
         if sel_t > 0.05 {
             ui.painter().rect_stroke(
                 rect,
-                CornerRadius::same(6),
+                CornerRadius::same(7),
                 Stroke::new(1.5, theme::accent().gamma_multiply(0.9)),
                 egui::StrokeKind::Outside,
             );

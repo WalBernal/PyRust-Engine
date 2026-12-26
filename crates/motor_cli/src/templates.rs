@@ -21,12 +21,18 @@ macro_rules! files {
     };
 }
 
-/// Las plantillas, la básica primero.
+/// Las plantillas: proyecto en blanco por defecto, luego la demo básica y temas guiados.
 pub const TEMPLATES: &[Template] = &[
     Template {
+        id: "vacio",
+        title: "En blanco",
+        summary: "Lienzo vacío sin código ni objetos pre-hechos: empieza tu juego desde cero.",
+        files: &[],
+    },
+    Template {
         id: "basica",
-        title: "Básica",
-        summary: "Un personaje que camina y recoge monedas en un mapa de tiles.",
+        title: "Demo monedas",
+        summary: "Ejemplo listo: un personaje que camina y recoge monedas en un mapa de tiles.",
         files: &[],
     },
     Template {
@@ -120,11 +126,12 @@ mod tests {
 
     #[test]
     fn plantillas() {
+        assert_eq!(find("vacio").unwrap().id, "vacio");
+        assert_eq!(find("En blanco").unwrap().id, "vacio");
         assert_eq!(find("Movimiento").unwrap().id, "movimiento");
         assert_eq!(find("basica").unwrap().id, "basica");
-        assert_eq!(find("Básica").unwrap().id, "basica");
         assert!(find("nada").unwrap_err().contains("guardado"));
-        for t in TEMPLATES.iter().skip(1) {
+        for t in TEMPLATES.iter().skip(2) {
             assert!(t.files.iter().any(|(p, _)| *p == "GUIA.md"), "{}", t.id);
         }
     }

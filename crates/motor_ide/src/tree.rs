@@ -24,8 +24,15 @@ pub struct Node {
     pub children: Vec<Node>,
 }
 
-/// Carpetas que no se muestran.
-const HIDDEN: &[&str] = &["__pycache__", "typings", "target", "node_modules"];
+/// Carpetas y archivos internos que no se muestran en el árbol del alumno.
+const HIDDEN: &[&str] = &[
+    "__pycache__",
+    "typings",
+    "target",
+    "node_modules",
+    "AGENTS.md",
+    "CLAUDE.md",
+];
 
 /// Lee el árbol de `root`.
 pub fn scan(root: &Path) -> Vec<Node> {

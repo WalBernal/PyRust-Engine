@@ -281,215 +281,248 @@ impl IdeApp {
     fn welcome(&mut self, ui: &mut egui::Ui) {
         let ctx = ui.ctx().clone();
         let mut open = None;
-        egui::CentralPanel::default().show(ui, |ui| {
-            // Fondo sutil estilo estudio de videojuegos (cuadrícula de puntos).
-            let bg_rect = ui.max_rect();
-            let dot_color = theme::dim().gamma_multiply(0.16);
-            let step = 28.0;
-            let mut y = bg_rect.top() + 14.0;
-            while y < bg_rect.bottom() {
-                let mut x = bg_rect.left() + 14.0;
-                while x < bg_rect.right() {
-                    ui.painter().circle_filled(egui::pos2(x, y), 1.1, dot_color);
-                    x += step;
+        egui::CentralPanel::default()
+            .frame(egui::Frame::new().fill(theme::bg()))
+            .show(ui, |ui| {
+                // Fondo estudio de videojuegos: retícula de puntos + auras suaves + escuadras HUD.
+                let bg_rect = ui.max_rect();
+                let painter = ui.painter();
+                let dot_color = theme::dim().gamma_multiply(0.18);
+                let step = 28.0;
+                let mut y = bg_rect.top() + 14.0;
+                while y < bg_rect.bottom() {
+                    let mut x = bg_rect.left() + 14.0;
+                    while x < bg_rect.right() {
+                        painter.circle_filled(egui::pos2(x, y), 1.1, dot_color);
+                        x += step;
+                    }
+                    y += step;
                 }
-                y += step;
-            }
-            ui.add_space((ui.available_height() * 0.10).min(80.0));
-            ui.vertical_centered(|ui| {
-                ui.horizontal(|ui| {
-                    let w = 300.0;
-                    ui.add_space(((ui.available_width() - w) / 2.0).max(0.0));
-                    let (rect, _) = ui.allocate_exact_size(vec2(34.0, 40.0), egui::Sense::hover());
-                    icons::paint(ui.painter(), rect.shrink(5.0), Icon::Play, theme::accent());
-                    ui.label(
-                        RichText::new("MOTOR")
-                            .size(34.0)
-                            .strong()
-                            .color(theme::accent()),
-                    );
-                    ui.label(RichText::new("IDE").size(34.0).color(theme::dim()));
-                });
-                ui.label(
-                    RichText::new(
-                        "Crea juegos 2D con Python: arrastra objetos al mapa, dibuja sprites y programa en vivo.",
-                    )
-                    .color(theme::dim()),
+                // Auras radiales sutiles (cian arriba, violeta abajo) para profundidad visual.
+                if !theme::is_light() {
+                    let top_center = egui::pos2(bg_rect.center().x, bg_rect.top() + 90.0);
+                    for (r, a) in [(260.0, 0.045), (160.0, 0.055), (80.0, 0.06)] {
+                        painter.circle_filled(top_center, r, theme::accent().gamma_multiply(a));
+                    }
+                    let bot_right = egui::pos2(bg_rect.right() - 140.0, bg_rect.bottom() - 80.0);
+                    for (r, a) in [(220.0, 0.04), (120.0, 0.05)] {
+                        painter.circle_filled(bot_right, r, theme::violet().gamma_multiply(a));
+                    }
+                }
+                icons::paint_hud_brackets(
+                    painter,
+                    bg_rect.shrink(16.0),
+                    theme::accent().gamma_multiply(0.32),
+                    22.0,
+                    1.6,
                 );
-            });
-            ui.add_space(28.0);
-            let width = ui.available_width().min(920.0);
-            ui.horizontal_top(|ui| {
-                ui.add_space(((ui.available_width() - width) / 2.0).max(0.0));
-                ui.allocate_ui(vec2(width, ui.available_height()), |ui| {
-                    ui.columns(2, |cols| {
-                        card(&mut cols[0], |ui| {
-                            ui.heading("Proyectos recientes");
-                            ui.add_space(6.0);
-                            let recent = self.config.existing_recent();
-                            if recent.is_empty() {
-                                ui.label(
-                                    RichText::new(
-                                        "Aún no hay ninguno. Crea tu primer juego a la derecha.",
-                                    )
-                                    .color(theme::dim()),
-                                );
-                            }
-                            let height = if self.examples.is_empty() {
-                                360.0
-                            } else {
-                                220.0
-                            };
-                            ScrollArea::vertical().max_height(height).show(ui, |ui| {
-                                for path in recent {
-                                    let title = ProjectFiles::scan(&path).title;
-                                    let title = if title.is_empty() {
-                                        path.file_name().map_or_else(String::new, |n| {
-                                            n.to_string_lossy().into_owned()
-                                        })
-                                    } else {
-                                        title
-                                    };
-                                    if recent_entry(ui, &title, &path).clicked() {
-                                        open = Some(path.clone());
-                                    }
-                                }
-                            });
-                            if !self.examples.is_empty() {
-                                ui.add_space(10.0);
-                                ui.label(RichText::new("Ejemplos").strong());
-                                ui.add_space(4.0);
-                                for path in &self.examples {
-                                    let title = ProjectFiles::scan(path).title;
-                                    if recent_entry(ui, &title, path)
-                                        .on_hover_text(
-                                            "Un juego hecho con Motor para estudiarlo y cambiarlo",
+
+                ui.add_space((ui.available_height() * 0.08).min(64.0));
+                ui.vertical_centered(|ui| {
+                    ui.horizontal(|ui| {
+                        let w = 360.0;
+                        ui.add_space(((ui.available_width() - w) / 2.0).max(0.0));
+                        let _ = icons::brand_badge(ui);
+                        ui.add_space(4.0);
+                        ui.label(
+                            RichText::new("MOTOR")
+                                .size(34.0)
+                                .strong()
+                                .color(theme::text()),
+                        );
+                        ui.label(
+                            RichText::new("STUDIO")
+                                .size(34.0)
+                                .strong()
+                                .color(theme::accent()),
+                        );
+                    });
+                    ui.add_space(4.0);
+                    theme::pill_frame().show(ui, |ui| {
+                        ui.label(
+                            RichText::new("MOTOR RUST  ·  PYTHON EN VIVO  ·  DRAG & DROP 2D")
+                                .small()
+                                .strong()
+                                .color(theme::accent()),
+                        );
+                    });
+                    ui.add_space(6.0);
+                    ui.label(
+                        RichText::new(
+                            "Crea tu juego desde un lienzo limpio o parte de una guía interactiva.",
+                        )
+                        .color(theme::dim()),
+                    );
+                });
+                ui.add_space(24.0);
+                let width = ui.available_width().min(940.0);
+                ui.horizontal_top(|ui| {
+                    ui.add_space(((ui.available_width() - width) / 2.0).max(0.0));
+                    ui.allocate_ui(vec2(width, ui.available_height()), |ui| {
+                        ui.columns(2, |cols| {
+                            card(&mut cols[0], theme::accent(), |ui| {
+                                ui.heading("Proyectos recientes");
+                                ui.add_space(6.0);
+                                let recent = self.config.existing_recent();
+                                if recent.is_empty() {
+                                    ui.label(
+                                        RichText::new(
+                                            "Aún no hay ninguno. Crea tu primer juego a la derecha.",
                                         )
-                                        .clicked()
-                                    {
-                                        open = Some(path.clone());
+                                        .color(theme::dim()),
+                                    );
+                                }
+                                let height = if self.examples.is_empty() {
+                                    340.0
+                                } else {
+                                    210.0
+                                };
+                                ScrollArea::vertical().max_height(height).show(ui, |ui| {
+                                    for path in recent {
+                                        let title = ProjectFiles::scan(&path).title;
+                                        let title = if title.is_empty() {
+                                            path.file_name().map_or_else(String::new, |n| {
+                                                n.to_string_lossy().into_owned()
+                                            })
+                                        } else {
+                                            title
+                                        };
+                                        if recent_entry(ui, &title, &path).clicked() {
+                                            open = Some(path.clone());
+                                        }
+                                    }
+                                });
+                                if !self.examples.is_empty() {
+                                    ui.add_space(10.0);
+                                    ui.label(RichText::new("Ejemplos").strong());
+                                    ui.add_space(4.0);
+                                    for path in &self.examples {
+                                        let title = ProjectFiles::scan(path).title;
+                                        if recent_entry(ui, &title, path)
+                                            .on_hover_text(
+                                                "Un juego hecho con Motor para estudiarlo y cambiarlo",
+                                            )
+                                            .clicked()
+                                        {
+                                            open = Some(path.clone());
+                                        }
                                     }
                                 }
-                            }
-                            ui.add_space(8.0);
-                            if icons::button(
-                                ui,
-                                Icon::FolderOpen,
-                                "Abrir carpeta…",
-                                ButtonStyle::Normal,
-                            )
-                            .on_hover_text("Abre un proyecto (una carpeta con proyecto.json)")
-                            .clicked()
-                                && let Some(dir) = rfd::FileDialog::new()
-                                    .set_title("Abrir proyecto")
-                                    .pick_folder()
-                            {
-                                open = Some(dir);
-                            }
-                        });
-                        card(&mut cols[1], |ui| {
-                            ui.heading("Nuevo juego");
-                            ui.add_space(6.0);
-                            ui.label("Nombre:");
-                            let r = ui.add(
-                                egui::TextEdit::singleline(&mut self.new_project.name)
-                                    .hint_text("Mi aventura")
-                                    .desired_width(f32::INFINITY),
-                            );
-                            let enter = r.lost_focus() && ui.input(|i| i.key_pressed(Key::Enter));
-                            ui.add_space(4.0);
-                            ui.label("Se guardará en:");
-                            ui.horizontal(|ui| {
-                                ui.label(
-                                    RichText::new(short_path(&self.new_project.parent))
-                                        .small()
-                                        .color(theme::dim()),
-                                );
-                                if ui.small_button("Cambiar…").clicked()
+                                ui.add_space(8.0);
+                                if icons::button(
+                                    ui,
+                                    Icon::FolderOpen,
+                                    "Abrir carpeta…",
+                                    ButtonStyle::Normal,
+                                )
+                                .on_hover_text("Abre un proyecto (una carpeta con proyecto.json)")
+                                .clicked()
                                     && let Some(dir) = rfd::FileDialog::new()
-                                        .set_title("Carpeta para el proyecto nuevo")
-                                        .set_directory(&self.new_project.parent)
+                                        .set_title("Abrir proyecto")
                                         .pick_folder()
                                 {
-                                    self.new_project.parent = dir.clone();
-                                    self.config.projects_dir = Some(dir);
-                                    self.config.save();
+                                    open = Some(dir);
                                 }
                             });
-                            ui.add_space(8.0);
-                            if self.templates.is_empty() {
-                                ui.label(
-                                    RichText::new(
-                                        "Empieza con una plantilla que ya funciona: un personaje \
-                                         que camina, monedas y un mapa de tiles.",
-                                    )
-                                    .small()
-                                    .color(theme::dim()),
+                            card(&mut cols[1], theme::ok(), |ui| {
+                                ui.heading("Nuevo juego");
+                                ui.add_space(6.0);
+                                ui.label("Nombre:");
+                                let r = ui.add(
+                                    egui::TextEdit::singleline(&mut self.new_project.name)
+                                        .hint_text("Mi aventura")
+                                        .desired_width(f32::INFINITY),
                                 );
-                            } else {
-                                let current =
-                                    self.new_project.template.min(self.templates.len() - 1);
+                                let enter =
+                                    r.lost_focus() && ui.input(|i| i.key_pressed(Key::Enter));
+                                ui.add_space(4.0);
+                                ui.label("Se guardará en:");
                                 ui.horizontal(|ui| {
-                                    let label = ui.label("Plantilla:");
-                                    egui::ComboBox::from_id_salt("plantilla")
-                                        .selected_text(self.templates[current].title.as_str())
-                                        .width(200.0)
-                                        .show_ui(ui, |ui| {
-                                            for (i, t) in self.templates.iter().enumerate() {
-                                                ui.selectable_value(
-                                                    &mut self.new_project.template,
-                                                    i,
-                                                    t.title.as_str(),
-                                                )
-                                                .on_hover_text(t.summary.as_str());
-                                            }
-                                        })
-                                        .response
-                                        .labelled_by(label.id);
+                                    ui.label(
+                                        RichText::new(short_path(&self.new_project.parent))
+                                            .small()
+                                            .color(theme::dim()),
+                                    );
+                                    if ui.small_button("Cambiar…").clicked()
+                                        && let Some(dir) = rfd::FileDialog::new()
+                                            .set_title("Carpeta para el proyecto nuevo")
+                                            .set_directory(&self.new_project.parent)
+                                            .pick_folder()
+                                    {
+                                        self.new_project.parent = dir.clone();
+                                        self.config.projects_dir = Some(dir);
+                                        self.config.save();
+                                    }
                                 });
-                                let summary = &self.templates[current].summary;
-                                let extra = if current == 0 {
-                                    ""
-                                } else {
-                                    " Trae una GUIA.md con explicaciones y retos."
-                                };
-                                ui.label(
-                                    RichText::new(format!("{summary}{extra}"))
+                                ui.add_space(8.0);
+                                if self.templates.is_empty() {
+                                    ui.label(
+                                        RichText::new(
+                                            "Proyecto limpio listo para colocar objetos y programar en Python.",
+                                        )
                                         .small()
                                         .color(theme::dim()),
-                                );
-                            }
-                            ui.add_space(6.0);
-                            if icons::button(
-                                ui,
-                                Icon::Plus,
-                                "Crear proyecto",
-                                ButtonStyle::Primary(theme::ok()),
-                            )
-                            .clicked()
-                                || enter
-                            {
-                                self.create_project(&ctx);
-                            }
+                                    );
+                                } else {
+                                    let current =
+                                        self.new_project.template.min(self.templates.len() - 1);
+                                    ui.horizontal(|ui| {
+                                        let label = ui.label("Inicio:");
+                                        egui::ComboBox::from_id_salt("plantilla")
+                                            .selected_text(self.templates[current].title.as_str())
+                                            .width(210.0)
+                                            .show_ui(ui, |ui| {
+                                                for (i, t) in self.templates.iter().enumerate() {
+                                                    ui.selectable_value(
+                                                        &mut self.new_project.template,
+                                                        i,
+                                                        t.title.as_str(),
+                                                    )
+                                                    .on_hover_text(t.summary.as_str());
+                                                }
+                                            })
+                                            .response
+                                            .labelled_by(label.id);
+                                    });
+                                    let chosen = &self.templates[current];
+                                    let summary = &chosen.summary;
+                                    let extra = if chosen.id == "vacio" || chosen.id == "basica" {
+                                        ""
+                                    } else {
+                                        " Trae una GUIA.md con explicaciones y retos."
+                                    };
+                                    ui.label(
+                                        RichText::new(format!("{summary}{extra}"))
+                                            .small()
+                                            .color(theme::dim()),
+                                    );
+                                }
+                                ui.add_space(10.0);
+                                if icons::play_button(ui, Icon::Plus, "Crear proyecto", theme::ok())
+                                    .clicked()
+                                    || enter
+                                {
+                                    self.create_project(&ctx);
+                                }
+                            });
                         });
                     });
                 });
-            });
-            ui.add_space(12.0);
-            ui.vertical_centered(|ui| {
-                match self.welcome_status.current() {
-                    Some((text, true)) => {
-                        ui.label(RichText::new(text).color(theme::error()));
+                ui.add_space(12.0);
+                ui.vertical_centered(|ui| {
+                    match self.welcome_status.current() {
+                        Some((text, true)) => {
+                            ui.label(RichText::new(text).color(theme::error()));
+                        }
+                        Some((text, false)) => {
+                            ui.label(RichText::new(text).color(theme::ok()));
+                        }
+                        None => {}
                     }
-                    Some((text, false)) => {
-                        ui.label(RichText::new(text).color(theme::ok()));
-                    }
-                    None => {}
-                }
-                ui.add_space(8.0);
-                theme_toggle(ui, &mut self.config);
+                    ui.add_space(6.0);
+                    theme_toggle(ui, &mut self.config);
+                });
             });
-        });
         if let Some(dir) = open {
             self.open_project(&ctx, dir, None);
         }
@@ -632,18 +665,25 @@ impl IdeApp {
     }
 }
 
-/// Marco de tarjeta para la bienvenida.
-fn card(ui: &mut egui::Ui, add: impl FnOnce(&mut egui::Ui)) {
-    egui::Frame::new()
-        .fill(ui.visuals().faint_bg_color)
-        .stroke(ui.visuals().widgets.noninteractive.bg_stroke)
-        .corner_radius(10.0)
-        .inner_margin(egui::Margin::same(18))
+/// Marco de tarjeta HUD elevada para la bienvenida.
+fn card(ui: &mut egui::Ui, accent: Color32, add: impl FnOnce(&mut egui::Ui)) {
+    let r = egui::Frame::new()
+        .fill(theme::panel())
+        .stroke(egui::Stroke::new(1.0, theme::border()))
+        .corner_radius(12.0)
+        .inner_margin(egui::Margin::same(20))
         .show(ui, |ui| {
-            ui.set_min_height(300.0);
+            ui.set_min_height(310.0);
             ui.set_width(ui.available_width());
             add(ui);
         });
+    // Línea luminosa superior estilo consola de videojuego.
+    let top = r.response.rect;
+    ui.painter().hline(
+        (top.left() + 18.0)..=(top.right() - 18.0),
+        top.top() + 1.0,
+        egui::Stroke::new(2.0, accent.gamma_multiply(0.8)),
+    );
 }
 
 fn recent_entry(ui: &mut egui::Ui, title: &str, path: &Path) -> egui::Response {
@@ -755,6 +795,7 @@ impl Workspace {
         let start_scene = Some(ws.files.start_scene.clone())
             .filter(|s| ws.files.scenes.contains(s))
             .or_else(|| ws.files.scenes.first().cloned());
+        let has_scene = start_scene.is_some();
         if let Some(scene) = start_scene {
             let _ = ws.maps.open(&ws.root, &scene);
         }
@@ -766,6 +807,9 @@ impl Workspace {
                 }
                 if let Some(first) = ws.files.images.first().cloned() {
                     let _ = ws.sprites.open(&ws.root, &first);
+                }
+                if has_scene {
+                    ws.tab = Tab::Maps;
                 }
             }
         }
@@ -1205,40 +1249,44 @@ impl Workspace {
     fn tree_panel(&mut self, ui: &mut egui::Ui) {
         let mut action = None;
         egui::Panel::left("proyecto")
+            .frame(theme::hud_deck_frame())
             .resizable(true)
-            .default_size(230.0)
-            .size_range(160.0..=420.0)
+            .default_size(240.0)
+            .size_range(170.0..=420.0)
             .show(ui, |ui| {
-                ui.add_space(6.0);
                 ui.horizontal(|ui| {
+                    icons::show(ui, Icon::Folder, theme::accent());
                     ui.label(
                         RichText::new("PROYECTO")
                             .small()
                             .strong()
-                            .color(theme::dim()),
+                            .color(theme::text()),
                     );
                     ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
-                        ui.menu_button(RichText::new("+ Nuevo").small(), |ui| {
-                            for (label, dir) in [
-                                ("Script", "scripts"),
-                                ("Imagen", "imagenes"),
-                                ("Escena", "escenas"),
-                                ("Prefab", "prefabs"),
-                            ] {
-                                if ui.button(label).clicked() {
-                                    action = Some(TreeAction::New(dir.to_owned()));
+                        ui.menu_button(
+                            RichText::new("+ Nuevo").small().strong().color(theme::accent()),
+                            |ui| {
+                                for (label, dir) in [
+                                    ("Prefab (Objeto)", "prefabs"),
+                                    ("Script Python", "scripts"),
+                                    ("Sprite / Imagen", "imagenes"),
+                                    ("Escena", "escenas"),
+                                ] {
+                                    if ui.button(label).clicked() {
+                                        action = Some(TreeAction::New(dir.to_owned()));
+                                        ui.close();
+                                    }
+                                }
+                                ui.separator();
+                                if ui.button("Sonido 8-bit…").clicked() {
+                                    self.audio.open_synth();
                                     ui.close();
                                 }
-                            }
-                            ui.separator();
-                            if ui.button("Sonido 8-bit…").clicked() {
-                                self.audio.open_synth();
-                                ui.close();
-                            }
-                        });
+                            },
+                        );
                     });
                 });
-                ui.add_space(2.0);
+                ui.separator();
                 ScrollArea::vertical()
                     .auto_shrink([false, false])
                     .show(ui, |ui| {
@@ -1643,17 +1691,18 @@ impl Workspace {
         let running = self.runner.is_running();
         let perf = self.runner.perf();
         egui::Panel::right("rendimiento")
+            .frame(theme::hud_deck_frame())
             .resizable(true)
-            .default_size(280.0)
+            .default_size(285.0)
             .size_range(220.0..=520.0)
             .show(ui, |ui| {
-                ui.add_space(6.0);
                 ui.horizontal(|ui| {
+                    icons::show(ui, Icon::Chart, theme::accent());
                     ui.label(
                         RichText::new("RENDIMIENTO")
                             .small()
                             .strong()
-                            .color(theme::dim()),
+                            .color(theme::text()),
                     );
                     ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
                         if ui.small_button("×").on_hover_text("Cerrar").clicked() {
@@ -1662,6 +1711,7 @@ impl Workspace {
                         }
                     });
                 });
+                ui.separator();
                 ScrollArea::vertical()
                     .auto_shrink([false, false])
                     .show(ui, |ui| perf::show(ui, &perf, running));
@@ -1676,18 +1726,18 @@ impl Workspace {
         let live_state = self.runner.live();
         let mut open_script = None;
         egui::Panel::right("inspector_vivo")
+            .frame(theme::hud_deck_frame())
             .resizable(true)
-            .default_size(290.0)
+            .default_size(295.0)
             .size_range(230.0..=520.0)
             .show(ui, |ui| {
-                ui.add_space(6.0);
                 ui.horizontal(|ui| {
                     icons::show(ui, Icon::Bolt, theme::cyan());
                     ui.label(
                         RichText::new("EN VIVO")
                             .small()
                             .strong()
-                            .color(theme::dim()),
+                            .color(theme::text()),
                     );
                     ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
                         if ui.small_button("×").on_hover_text("Cerrar").clicked() {
@@ -1715,8 +1765,9 @@ impl Workspace {
         let root = self.root.clone();
         let mut open_rel = None;
         egui::Panel::right("misiones")
+            .frame(theme::hud_deck_frame())
             .resizable(true)
-            .default_size(310.0)
+            .default_size(315.0)
             .size_range(240.0..=520.0)
             .show(ui, |ui| {
                 open_rel = self.missions.ui(ui, &root, &mut self.status);
@@ -1737,7 +1788,9 @@ impl Workspace {
                     egui::Frame::new()
                         .fill(theme::panel())
                         .stroke(egui::Stroke::new(1.0, theme::border()))
-                        .inner_margin(egui::Margin::symmetric(10, 3)),
+                        .corner_radius(egui::CornerRadius::same(10))
+                        .outer_margin(egui::Margin::symmetric(5, 3))
+                        .inner_margin(egui::Margin::symmetric(10, 4)),
                 )
                 .show(ui, |ui| {
                     ui.horizontal(|ui| {
@@ -1798,9 +1851,10 @@ impl Workspace {
         }
 
         egui::Panel::bottom("consola")
+            .frame(theme::hud_deck_frame())
             .resizable(true)
-            .default_size(150.0)
-            .size_range(70.0..=600.0)
+            .default_size(145.0)
+            .size_range(75.0..=600.0)
             .show(ui, |ui| {
                 ui.add_space(4.0);
                 ui.horizontal(|ui| {
@@ -2175,198 +2229,260 @@ impl IdeApp {
 
     fn top_bar(&mut self, ui: &mut egui::Ui) {
         let mut go_home = false;
-        egui::Panel::top("barra")
+        let top_resp = egui::Panel::top("barra")
             .frame(
                 egui::Frame::new()
-                    .fill(theme::bg())
+                    .fill(theme::panel())
                     .stroke(egui::Stroke::new(1.0, theme::border()))
-                    .inner_margin(egui::Margin::symmetric(12, 7)),
+                    .corner_radius(egui::CornerRadius::same(10))
+                    .outer_margin(egui::Margin {
+                        left: 5,
+                        right: 5,
+                        top: 5,
+                        bottom: 3,
+                    })
+                    .inner_margin(egui::Margin::symmetric(10, 6)),
             )
             .show(ui, |ui| {
                 let Some(ws) = &mut self.ws else {
                     return;
                 };
                 ui.horizontal(|ui| {
-                    if icons::button(ui, Icon::Home, "", ButtonStyle::Flat)
+                    if icons::brand_badge(ui)
                         .on_hover_text("Volver a la bienvenida (otros proyectos)")
                         .clicked()
                     {
                         go_home = true;
                     }
-                    ui.label(
-                        RichText::new(if ws.files.title.is_empty() {
-                            "(sin título)"
-                        } else {
-                            &ws.files.title
-                        })
-                        .size(16.0)
-                        .strong(),
-                    );
-                    ui.add_space(14.0);
-                    for (tab, icon, label, key) in [
-                        (Tab::Code, Icon::Code, "Código", "Ctrl+1"),
-                        (Tab::Sprites, Icon::Sprite, "Sprites", "Ctrl+2"),
-                        (Tab::Maps, Icon::Map, "Mapas", "Ctrl+3"),
-                    ] {
-                        let active = !ws.split_view && ws.tab == tab;
-                        if icons::tab_button(ui, icon, label, active)
-                            .on_hover_text(key)
+                    ui.add_space(2.0);
+                    ui.vertical(|ui| {
+                        ui.spacing_mut().item_spacing.y = 0.0;
+                        ui.label(
+                            RichText::new(if ws.files.title.is_empty() {
+                                "(sin título)"
+                            } else {
+                                &ws.files.title
+                            })
+                            .size(15.0)
+                            .strong()
+                            .color(theme::text()),
+                        );
+                        ui.label(
+                            RichText::new("MOTOR STUDIO")
+                                .size(9.5)
+                                .strong()
+                                .color(theme::accent().gamma_multiply(0.8)),
+                        );
+                    });
+                    ui.add_space(12.0);
+
+                    // Riel segmentado de modos (estilo HUD de estudio de videojuegos).
+                    theme::pill_frame().show(ui, |ui| {
+                        ui.spacing_mut().item_spacing.x = 3.0;
+                        for (tab, icon, label, key) in [
+                            (Tab::Maps, Icon::Map, "Escena", "Ctrl+3"),
+                            (Tab::Code, Icon::Code, "Código", "Ctrl+1"),
+                            (Tab::Sprites, Icon::Sprite, "Sprites", "Ctrl+2"),
+                        ] {
+                            let active = !ws.split_view && ws.tab == tab;
+                            if icons::tab_button(ui, icon, label, active)
+                                .on_hover_text(key)
+                                .clicked()
+                            {
+                                ws.split_view = false;
+                                ws.tab = tab;
+                            }
+                        }
+                        if icons::tab_button(ui, Icon::Split, "Dividido", ws.split_view)
+                            .on_hover_text(
+                                "Vista dividida: Escena a la izquierda y Código a la derecha",
+                            )
                             .clicked()
                         {
-                            ws.split_view = false;
-                            ws.tab = tab;
+                            ws.split_view = !ws.split_view;
                         }
-                    }
-                    let split_style = if ws.split_view {
-                        ButtonStyle::Selected
-                    } else {
-                        ButtonStyle::Flat
-                    };
-                    if icons::button(ui, Icon::Split, "", split_style)
-                        .on_hover_text("Vista dividida: Escena a la izquierda y Código a la derecha")
-                        .clicked()
-                    {
-                        ws.split_view = !ws.split_view;
-                    }
+                    });
 
                     ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
-                        theme_toggle(ui, &mut self.config);
-                        if icons::button(ui, Icon::Settings, "", ButtonStyle::Flat)
-                            .on_hover_text("Ajustes del juego (proyecto.json)")
-                            .clicked()
-                            && let Err(e) = ws.settings.open(&ws.root)
-                        {
-                            ws.status.error(e);
-                        }
-                        ui.add_space(4.0);
-                        if ws.runner.is_running() {
-                            if icons::button(
-                                ui,
-                                Icon::Stop,
-                                "Detener",
-                                ButtonStyle::Primary(theme::error()),
-                            )
-                            .on_hover_text("Mayús+F5")
-                            .clicked()
+                        // Cápsula derecha: utilidades del proyecto y tema.
+                        theme::pill_frame().show(ui, |ui| {
+                            ui.spacing_mut().item_spacing.x = 2.0;
+                            theme_toggle(ui, &mut self.config);
+                            if icons::button(ui, Icon::Settings, "", ButtonStyle::Flat)
+                                .on_hover_text("Ajustes del juego (proyecto.json)")
+                                .clicked()
+                                && let Err(e) = ws.settings.open(&ws.root)
                             {
-                                ws.runner.stop();
+                                ws.status.error(e);
                             }
-                            if icons::button(ui, Icon::Restart, "Reiniciar", ButtonStyle::Normal)
+                            if ws.exporting.is_some() {
+                                ui.spinner();
+                                ui.label(RichText::new("Exportando…").color(theme::dim()));
+                            } else if icons::button(ui, Icon::Export, "Exportar", ButtonStyle::Flat)
+                                .on_hover_text(
+                                    "El juego listo para jugar en otro ordenador, con Python incluido",
+                                )
+                                .clicked()
+                            {
+                                ws.dialog = Some(Dialog::Export { zip: true });
+                            }
+                            if icons::button(ui, Icon::Save, "", ButtonStyle::Flat)
+                                .on_hover_text("Guardar todo (Ctrl+S)")
+                                .clicked()
+                            {
+                                ws.save_current();
+                            }
+                        });
+
+                        ui.add_space(4.0);
+
+                        // Cápsula de transporte Arcade (Ejecutar / En marcha).
+                        if ws.runner.is_running() {
+                            theme::pill_frame().show(ui, |ui| {
+                                ui.spacing_mut().item_spacing.x = 4.0;
+                                if icons::button(
+                                    ui,
+                                    Icon::Stop,
+                                    "Detener",
+                                    ButtonStyle::Primary(theme::error()),
+                                )
+                                .on_hover_text("Mayús+F5")
+                                .clicked()
+                                {
+                                    ws.runner.stop();
+                                }
+                                if icons::button(
+                                    ui,
+                                    Icon::Restart,
+                                    "Reiniciar",
+                                    ButtonStyle::Normal,
+                                )
                                 .on_hover_text("F5: guarda todo y vuelve a empezar")
                                 .clicked()
-                            {
-                                ws.run(None, &self.api, self.checker.as_ref());
-                            }
-                            if ws.runner.is_paused() {
-                                if icons::button(ui, Icon::Step, "", ButtonStyle::Normal)
-                                    .on_hover_text("Avanzar un paso (F10)")
+                                {
+                                    ws.run(None, &self.api, self.checker.as_ref());
+                                }
+                                if ws.runner.is_paused() {
+                                    if icons::button(ui, Icon::Step, "", ButtonStyle::Normal)
+                                        .on_hover_text("Avanzar un paso (F10)")
+                                        .clicked()
+                                    {
+                                        ws.runner.step();
+                                    }
+                                    if icons::button(ui, Icon::Play, "Seguir", ButtonStyle::Normal)
+                                        .on_hover_text("F6")
+                                        .clicked()
+                                    {
+                                        ws.runner.toggle_pause();
+                                    }
+                                    ui.label(
+                                        RichText::new("EN PAUSA")
+                                            .small()
+                                            .strong()
+                                            .color(theme::warning()),
+                                    );
+                                } else {
+                                    if icons::button(ui, Icon::Pause, "Pausa", ButtonStyle::Normal)
+                                        .on_hover_text("F6: congela el juego (también los scripts)")
+                                        .clicked()
+                                    {
+                                        ws.runner.toggle_pause();
+                                    }
+                                    ui.label(
+                                        RichText::new("EN MARCHA")
+                                            .small()
+                                            .strong()
+                                            .color(theme::ok()),
+                                    );
+                                    icons::pulse_dot(ui, theme::ok());
+                                }
+                                let hb_on = ws.runner.debug_hitboxes();
+                                let hb_style = if hb_on {
+                                    ButtonStyle::Selected
+                                } else {
+                                    ButtonStyle::Flat
+                                };
+                                if icons::button(ui, Icon::Eye, "", hb_style)
+                                    .on_hover_text(
+                                        "Mostrar/ocultar hitboxes y sensores en el juego (F2)",
+                                    )
                                     .clicked()
                                 {
-                                    ws.runner.step();
+                                    ws.runner.set_debug_hitboxes(!hb_on);
                                 }
-                                if icons::button(ui, Icon::Play, "Seguir", ButtonStyle::Normal)
-                                    .on_hover_text("F6")
-                                    .clicked()
-                                {
-                                    ws.runner.toggle_pause();
-                                }
-                                ui.label(RichText::new("en pausa").color(theme::warning()));
-                            } else {
-                                if icons::button(ui, Icon::Pause, "Pausa", ButtonStyle::Normal)
-                                    .on_hover_text("F6: congela el juego (también los scripts)")
-                                    .clicked()
-                                {
-                                    ws.runner.toggle_pause();
-                                }
-                                ui.label(RichText::new("en marcha").color(theme::ok()));
-                                icons::pulse_dot(ui, theme::ok());
-                            }
-                            let hb_on = ws.runner.debug_hitboxes();
-                            let hb_style = if hb_on {
-                                ButtonStyle::Selected
-                            } else {
-                                ButtonStyle::Flat
-                            };
-                            if icons::button(ui, Icon::Eye, "", hb_style)
-                                .on_hover_text("Mostrar/ocultar hitboxes y sensores en el juego (F2)")
-                                .clicked()
-                            {
-                                ws.runner.set_debug_hitboxes(!hb_on);
-                            }
-                        } else if icons::button(
-                            ui,
-                            Icon::Play,
-                            "Ejecutar",
-                            ButtonStyle::Primary(theme::ok()),
-                        )
-                        .on_hover_text("F5: guarda todo, revisa y ejecuta el juego")
-                        .clicked()
+                            });
+                        } else if icons::play_button(ui, Icon::Play, "Ejecutar", theme::ok())
+                            .on_hover_text("F5: guarda todo, revisa y ejecuta el juego")
+                            .clicked()
                         {
                             ws.run(None, &self.api, self.checker.as_ref());
                         }
-                        if ws.missions.available() {
-                            let m_style = if ws.missions.open {
+
+                        ui.add_space(4.0);
+
+                        // Cápsula de herramientas del estudio (Audio 8-bit, En vivo, Perf, Guía).
+                        theme::pill_frame().show(ui, |ui| {
+                            ui.spacing_mut().item_spacing.x = 2.0;
+                            if ws.missions.available() {
+                                let m_style = if ws.missions.open {
+                                    ButtonStyle::Selected
+                                } else {
+                                    ButtonStyle::Flat
+                                };
+                                if icons::button(ui, Icon::Book, "Guía", m_style)
+                                    .on_hover_text("Mostrar u ocultar la guía y retos del proyecto")
+                                    .clicked()
+                                {
+                                    ws.missions.open = !ws.missions.open;
+                                }
+                            }
+                            let live_style = if ws.show_live {
                                 ButtonStyle::Selected
                             } else {
                                 ButtonStyle::Flat
                             };
-                            if icons::button(ui, Icon::Book, "Guía", m_style)
-                                .on_hover_text("Mostrar u ocultar la guía y retos del proyecto")
+                            if icons::button(ui, Icon::Bolt, "", live_style)
+                                .on_hover_text(
+                                    "Inspector en vivo: variables Python y entidades en tiempo real",
+                                )
                                 .clicked()
                             {
-                                ws.missions.open = !ws.missions.open;
+                                ws.show_live = !ws.show_live;
+                                ws.runner.set_inspecting(ws.show_live);
                             }
-                        }
-                        let live_style = if ws.show_live {
-                            ButtonStyle::Selected
-                        } else {
-                            ButtonStyle::Flat
-                        };
-                        if icons::button(ui, Icon::Bolt, "", live_style)
-                            .on_hover_text("Inspector en vivo: variables Python y entidades en tiempo real")
-                            .clicked()
-                        {
-                            ws.show_live = !ws.show_live;
-                            ws.runner.set_inspecting(ws.show_live);
-                        }
-                        let perf_style = if ws.show_perf {
-                            ButtonStyle::Selected
-                        } else {
-                            ButtonStyle::Flat
-                        };
-                        if icons::button(ui, Icon::Chart, "", perf_style)
-                            .on_hover_text("Rendimiento: FPS y cuánto tarda cada parte del juego (lógica, física, cada script, dibujo)")
-                            .clicked()
-                        {
-                            ws.show_perf = !ws.show_perf;
-                            ws.runner.set_profiling(ws.show_perf);
-                        }
-                        if icons::button(ui, Icon::Sound, "", ButtonStyle::Flat)
-                            .on_hover_text("Estudio de sonidos 8-bit: crea efectos .wav sin salir del IDE")
-                            .clicked()
-                        {
-                            ws.audio.open_synth();
-                        }
-                        if icons::button(ui, Icon::Save, "", ButtonStyle::Flat)
-                            .on_hover_text("Guardar todo (Ctrl+S)")
-                            .clicked()
-                        {
-                            ws.save_current();
-                        }
-                        if ws.exporting.is_some() {
-                            ui.spinner();
-                            ui.label(RichText::new("Exportando…").color(theme::dim()));
-                        } else if icons::button(ui, Icon::Export, "Exportar", ButtonStyle::Flat)
-                            .on_hover_text(
-                                "El juego listo para jugar en otro ordenador, con Python incluido",
-                            )
-                            .clicked()
-                        {
-                            ws.dialog = Some(Dialog::Export { zip: true });
-                        }
+                            let perf_style = if ws.show_perf {
+                                ButtonStyle::Selected
+                            } else {
+                                ButtonStyle::Flat
+                            };
+                            if icons::button(ui, Icon::Chart, "", perf_style)
+                                .on_hover_text(
+                                    "Rendimiento: FPS y cuánto tarda cada parte del juego",
+                                )
+                                .clicked()
+                            {
+                                ws.show_perf = !ws.show_perf;
+                                ws.runner.set_profiling(ws.show_perf);
+                            }
+                            if icons::button(ui, Icon::Sound, "", ButtonStyle::Flat)
+                                .on_hover_text(
+                                    "Estudio de sonidos 8-bit: crea efectos .wav sin salir del IDE",
+                                )
+                                .clicked()
+                            {
+                                ws.audio.open_synth();
+                            }
+                        });
                     });
                 });
             });
+        // Línea luminosa sutil en la base del deck HUD superior.
+        let r = top_resp.response.rect;
+        ui.painter().hline(
+            (r.left() + 24.0)..=(r.right() - 24.0),
+            r.bottom() - 3.5,
+            egui::Stroke::new(1.2, theme::accent().gamma_multiply(0.35)),
+        );
         if go_home {
             let ctx = ui.ctx().clone();
             self.leave(&ctx, Leave::Home);
@@ -2410,30 +2526,39 @@ impl eframe::App for IdeApp {
                 ws.perf_panel(ui);
                 ws.live_panel(ui);
                 ws.missions_panel(ui);
-                egui::CentralPanel::no_frame().show(ui, |ui| {
-                    let root = ws.root.clone();
-                    if ws.split_view && ui.available_width() >= 760.0 {
-                        let half = (ui.available_width() * 0.5).max(320.0);
-                        egui::Panel::left("vista_dividida_mapa")
-                            .resizable(true)
-                            .default_size(half)
-                            .size_range(280.0..=(ui.available_width() - 280.0).max(300.0))
-                            .frame(egui::Frame::NONE)
-                            .show(ui, |ui| {
-                                ws.maps.ui(ui, &root, &ws.files, &mut ws.status);
+                egui::CentralPanel::default()
+                    .frame(
+                        egui::Frame::new()
+                            .fill(theme::panel())
+                            .stroke(egui::Stroke::new(1.0, theme::border()))
+                            .corner_radius(egui::CornerRadius::same(10))
+                            .outer_margin(egui::Margin::same(5))
+                            .inner_margin(egui::Margin::same(4)),
+                    )
+                    .show(ui, |ui| {
+                        let root = ws.root.clone();
+                        if ws.split_view && ui.available_width() >= 760.0 {
+                            let half = (ui.available_width() * 0.5).max(320.0);
+                            egui::Panel::left("vista_dividida_mapa")
+                                .resizable(true)
+                                .default_size(half)
+                                .size_range(280.0..=(ui.available_width() - 280.0).max(300.0))
+                                .frame(egui::Frame::NONE)
+                                .show(ui, |ui| {
+                                    ws.maps.ui(ui, &root, &ws.files, &mut ws.status);
+                                });
+                            egui::CentralPanel::no_frame().show(ui, |ui| {
+                                ws.code.ui(ui, &root, &ws.files, &mut ws.status);
                             });
-                        egui::CentralPanel::no_frame().show(ui, |ui| {
-                            ws.code.ui(ui, &root, &ws.files, &mut ws.status);
-                        });
-                    } else {
-                        ws.file_tabs(ui);
-                        match ws.tab {
-                            Tab::Code => ws.code.ui(ui, &root, &ws.files, &mut ws.status),
-                            Tab::Sprites => ws.sprites.ui(ui, &root, &ws.files, &mut ws.status),
-                            Tab::Maps => ws.maps.ui(ui, &root, &ws.files, &mut ws.status),
+                        } else {
+                            ws.file_tabs(ui);
+                            match ws.tab {
+                                Tab::Code => ws.code.ui(ui, &root, &ws.files, &mut ws.status),
+                                Tab::Sprites => ws.sprites.ui(ui, &root, &ws.files, &mut ws.status),
+                                Tab::Maps => ws.maps.ui(ui, &root, &ws.files, &mut ws.status),
+                            }
                         }
-                    }
-                });
+                    });
                 ws.handle_cross_tab_requests();
                 ws.dialogs(&ctx, &self.api, self.checker.as_ref());
                 ws.agent_window(&ctx);

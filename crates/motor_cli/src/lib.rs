@@ -304,6 +304,39 @@ fn create_project(dir: &Path, template: &str) -> Result<(), String> {
                 .map(|n| n.to_string_lossy().replace(['_', '-'], " "))
         })
         .unwrap_or_else(|| "Mi juego".to_owned());
+
+    if template.id == "vacio" {
+        for sub in ["escenas", "prefabs", "imagenes", "scripts", "sonidos"] {
+            std::fs::create_dir_all(dir.join(sub))
+                .map_err(|e| format!("no se pudo crear {sub}: {e}"))?;
+        }
+        let blank_project = format!(
+            "{{\n  \"titulo\": \"{title}\",\n  \"ventana\": [1280, 720],\n  \"escena\": \"escenas/principal.json\",\n  \"camara\": {{ \"alto\": 180 }},\n  \"pixel_art\": true,\n  \"gravedad\": [0, 0],\n  \"fondo\": \"#101624\"\n}}\n"
+        );
+        let blank_scene = "{\n  \"nombre\": \"Escena principal\",\n  \"fondo\": \"#101624\",\n  \"entidades\": []\n}\n";
+        let files: &[(&str, &[u8])] = &[
+            ("proyecto.json", blank_project.as_bytes()),
+            ("escenas/principal.json", blank_scene.as_bytes()),
+            (
+                ".vscode/settings.json",
+                include_bytes!("../plantilla/vscode_settings.json"),
+            ),
+            (".mcp.json", include_bytes!("../plantilla/mcp.json")),
+            (".gitignore", include_bytes!("../plantilla/gitignore")),
+            ("typings/motor.pyi", STUB.as_bytes()),
+        ];
+        for (path, content) in files {
+            let full = dir.join(path);
+            if let Some(parent) = full.parent() {
+                std::fs::create_dir_all(parent)
+                    .map_err(|e| format!("no se pudo crear {}: {e}", parent.display()))?;
+            }
+            std::fs::write(&full, content)
+                .map_err(|e| format!("no se pudo escribir {}: {e}", full.display()))?;
+        }
+        return Ok(());
+    }
+
     // La básica y, encima, los archivos del tema (que pueden sustituir a los de la básica).
     let files = TEMPLATE
         .iter()
@@ -411,8 +444,8 @@ fn prepare_ide_project(dir: PathBuf) -> Result<PathBuf, String> {
                 dir.display()
             ));
         }
-        create_project(&dir, "basica")?;
-        println!("Proyecto nuevo creado en {}", dir.display());
+        create_project(&dir, "vacio")?;
+        println!("Proyecto en blanco creado en {}", dir.display());
     }
     Ok(dir)
 }

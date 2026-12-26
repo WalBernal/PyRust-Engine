@@ -1296,7 +1296,7 @@ impl MapTab {
         };
         let sensor = col.get("sensor").and_then(Value::as_bool).unwrap_or(false);
         let color = if sensor {
-            theme::warning()
+            theme::amber()
         } else {
             theme::ok()
         };
@@ -1751,8 +1751,148 @@ impl MapTab {
                 }
             });
 
+        // Escuadras HUD animadas en las 4 esquinas del visor de escena.
+        let dragging_asset = egui::DragAndDrop::payload::<DragPayload>(&ctx).is_some();
+        let bracket_color = if dragging_asset {
+            theme::accent()
+        } else {
+            theme::accent().gamma_multiply(0.35)
+        };
+        icons::paint_hud_brackets(
+            ui.painter(),
+            canvas_avail.shrink(8.0),
+            bracket_color,
+            if dragging_asset { 22.0 } else { 15.0 },
+            if dragging_asset { 2.4 } else { 1.5 },
+        );
+
+        // Si es una escena en blanco sin entidades ni tilemap, mostrar tarjetas de inicio rápido.
+        if !has_tilemap && self.docs[i].doc.entities().is_empty() && !dragging_asset {
+            self.paint_empty_stage_overlay(ui, i, canvas_avail, status);
+        }
+
         // Píldora flotante HUD abajo a la derecha con coordenadas y zoom.
         self.paint_canvas_hud_pill(ui, i, canvas_avail, zoom);
+    }
+
+    fn paint_empty_stage_overlay(
+        &mut self,
+        ui: &mut egui::Ui,
+        i: usize,
+        area: Rect,
+        status: &mut Status,
+    ) {
+        if area.width() < 340.0 || area.height() < 220.0 {
+            return;
+        }
+        let card_w = area.width().min(430.0) - 32.0;
+        let card_pos = pos2(
+            area.center().x - card_w * 0.5,
+            area.center().y - 105.0,
+        );
+        egui::Area::new(Id::unique(("escena_vacia_hud", self.docs[i].rel.as_str())))
+            .order(egui::Order::Middle)
+            .fixed_pos(card_pos)
+            .show(ui.ctx(), |ui| {
+                let frame = egui::Frame::new()
+                    .fill(theme::panel().gamma_multiply(0.95))
+                    .stroke(Stroke::new(1.2, theme::accent().gamma_multiply(0.55)))
+                    .corner_radius(12.0)
+                    .inner_margin(egui::Margin::same(18));
+                let resp = frame.show(ui, |ui| {
+                    ui.set_width(card_w);
+                    ui.vertical_centered(|ui| {
+                        ui.label(
+                            RichText::new("ESCENARIO LISTO")
+                                .small()
+                                .strong()
+                                .color(theme::accent()),
+                        );
+                        ui.add_space(2.0);
+                        ui.heading("Tu lienzo está en blanco");
+                        ui.add_space(4.0);
+                        ui.label(
+                            RichText::new(
+                                "Arrastra prefabs o imágenes aquí desde el panel lateral, o empieza con 1 clic:",
+                            )
+                            .small()
+                            .color(theme::dim()),
+                        );
+                        ui.add_space(12.0);
+                        ui.horizontal_wrapped(|ui| {
+                            let d = &mut self.docs[i];
+                            let center = [
+                                (d.doc.width() as f32 * d.doc.world_tile() / 2.0).round(),
+                                (d.doc.height() as f32 * d.doc.world_tile() / 2.0).round(),
+                            ];
+                            if icons::button(
+                                ui,
+                                Icon::Plus,
+                                "Añadir objeto",
+                                ButtonStyle::Primary(theme::accent()),
+                            )
+                            .on_hover_text("Coloca un objeto editable en el centro del escenario")
+                            .clicked()
+                            {
+                                let before = d.doc.clone();
+                                let idx = d.doc.add_entity(json!({
+                                    "nombre": "objeto_1",
+                                    "posicion": center,
+                                    "componentes": {
+                                        "sprite": { "color": "#38e6ff", "tamano": [16, 16] },
+                                        "colisionador": { "forma": "caja", "tamano": [16, 16] }
+                                    }
+                                }));
+                                d.history.record(before, &d.doc);
+                                self.tool = MapTool::Select;
+                                self.entity = Some(idx);
+                                self.drop_pulse = Some(DropPulse {
+                                    world_pos: center,
+                                    at: Instant::now(),
+                                });
+                                status.live("Objeto colocado · haz doble clic para programarlo");
+                            }
+                            if icons::button(
+                                ui,
+                                Icon::Code,
+                                "Crear jugador + Python",
+                                ButtonStyle::Normal,
+                            )
+                            .on_hover_text("Crea un personaje jugable y abre su script Python")
+                            .clicked()
+                            {
+                                let before = d.doc.clone();
+                                let scene_rel = d.rel.clone();
+                                let idx = d.doc.add_entity(json!({
+                                    "nombre": "jugador",
+                                    "posicion": center,
+                                    "componentes": {
+                                        "sprite": { "color": "#22e58b", "tamano": [16, 16] },
+                                        "colisionador": { "forma": "caja", "tamano": [14, 14] },
+                                        "personaje": {}
+                                    }
+                                }));
+                                d.history.record(before, &d.doc);
+                                self.tool = MapTool::Select;
+                                self.entity = Some(idx);
+                                self.script_request = Some(MapScriptRequest::CreateForEntity {
+                                    scene_rel,
+                                    entity_index: idx,
+                                    stem: "jugador".to_owned(),
+                                    template_kind: ScriptTemplateKind::Character,
+                                });
+                            }
+                        });
+                    });
+                });
+                icons::paint_hud_brackets(
+                    ui.painter(),
+                    resp.response.rect.shrink(4.0),
+                    theme::accent().gamma_multiply(0.5),
+                    10.0,
+                    1.2,
+                );
+            });
     }
 
     fn paint_canvas_hud_pill(&mut self, ui: &mut egui::Ui, i: usize, area: Rect, zoom: f32) {

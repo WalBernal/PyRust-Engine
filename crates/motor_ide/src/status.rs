@@ -173,6 +173,18 @@ impl Status {
                 galley,
                 fg,
             );
+            // Barra de tiempo restante estilo HUD de videojuego.
+            let rem = (1.0 - age / ttl).clamp(0.0, 1.0);
+            if rem > 0.01 {
+                let bar_l = rect.left() + 8.0;
+                let bar_r = bar_l + (rect.width() - 16.0) * rem;
+                painter.hline(
+                    bar_l..=bar_r,
+                    rect.bottom() - 2.5,
+                    Stroke::new(2.0, accent.gamma_multiply(0.65 * alpha)),
+                );
+                animating = true;
+            }
             y -= size.y + 8.0;
         }
         if animating {
