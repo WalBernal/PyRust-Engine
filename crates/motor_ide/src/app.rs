@@ -1052,6 +1052,101 @@ impl Workspace {
                 Err(e) => self.status.error(format!("no se pudo crear {rel}: {e}")),
             }
         }
+        if let Some((img_rel, frame)) = self.sprites.place_in_scene_request.take() {
+            let _ = self.sprites.save_current(&self.root);
+            let stem = Path::new(&img_rel)
+                .file_stem()
+                .map_or_else(|| "objeto".to_owned(), |s| s.to_string_lossy().into_owned());
+            let clean: String = stem
+                .to_lowercase()
+                .chars()
+                .map(|c| if c.is_alphanumeric() || c == '_' { c } else { '_' })
+                .collect();
+            let name = if valid_name(&clean) {
+                clean
+            } else {
+                "objeto".to_owned()
+            };
+            let rel = format!("prefabs/{name}.json");
+            let path = full(&self.root, &rel);
+            let write_res = if path.exists() {
+                // Actualiza solo el sprite del prefab existente si ya existía con este nombre.
+                std::fs::read_to_string(&path)
+                    .ok()
+                    .and_then(|t| serde_json::from_str::<serde_json::Value>(&t).ok())
+                    .map_or_else(
+                        || {
+                            let mut sprite = serde_json::json!({ "imagen": img_rel });
+                            if let Some(f) = frame {
+                                sprite["cuadro"] = serde_json::json!(f);
+                            }
+                            let size = frame.unwrap_or([16, 16]);
+                            let val = serde_json::json!({
+                                "componentes": {
+                                    "sprite": sprite,
+                                    "colisionador": { "forma": "caja", "tamano": size },
+                                    "etiquetas": [name],
+                                }
+                            });
+                            std::fs::write(&path, json_fmt::to_pretty(&val))
+                        },
+                        |mut val| {
+                            if let Some(obj) = val.as_object_mut() {
+                                let comps = obj
+                                    .entry("componentes")
+                                    .or_insert_with(|| serde_json::json!({}));
+                                if let Some(cmap) = comps.as_object_mut() {
+                                    let sp = cmap
+                                        .entry("sprite")
+                                        .or_insert_with(|| serde_json::json!({}));
+                                    if let Some(smap) = sp.as_object_mut() {
+                                        inspector::set_sprite_image(smap, Some(&img_rel));
+                                        if let Some(f) = frame {
+                                            smap.insert("cuadro".into(), serde_json::json!(f));
+                                        }
+                                    }
+                                }
+                            }
+                            std::fs::write(&path, json_fmt::to_pretty(&val))
+                        },
+                    )
+            } else {
+                let mut sprite = serde_json::json!({ "imagen": img_rel });
+                if let Some(f) = frame {
+                    sprite["cuadro"] = serde_json::json!(f);
+                }
+                let size = frame.unwrap_or([16, 16]);
+                let val = serde_json::json!({
+                    "componentes": {
+                        "sprite": sprite,
+                        "colisionador": { "forma": "caja", "tamano": size },
+                        "etiquetas": [name],
+                    }
+                });
+                std::fs::create_dir_all(path.parent().unwrap_or(&self.root))
+                    .and_then(|()| std::fs::write(&path, json_fmt::to_pretty(&val)))
+            };
+            match write_res {
+                Ok(()) => {
+                    self.refresh();
+                    self.maps.reload_changed(&self.root);
+                    if self.maps.current().is_none() && !self.files.start_scene.is_empty() {
+                        let start = self.files.start_scene.clone();
+                        let _ = self.maps.open(&self.root, &start);
+                    }
+                    self.tab = Tab::Maps;
+                    if !self
+                        .maps
+                        .place_prefab_at_center(&self.root, &name, &mut self.status)
+                    {
+                        self.status.live(format!(
+                            "Prefab «{name}» listo · abre una escena para colocarlo"
+                        ));
+                    }
+                }
+                Err(e) => self.status.error(format!("no se pudo crear {rel}: {e}")),
+            }
+        }
     }
 
     /// Guarda todo, revisa el proyecto y, si no hay errores, lanza el juego.

@@ -344,6 +344,31 @@ impl MapTab {
         self.prefab_json_cache.clear();
     }
 
+    /// Coloca una instancia de `prefab_name` en el centro de la escena abierta y la selecciona.
+    pub fn place_prefab_at_center(
+        &mut self,
+        root: &Path,
+        prefab_name: &str,
+        status: &mut Status,
+    ) -> bool {
+        let Some(cur) = self.current.clone() else {
+            return false;
+        };
+        let Some(i) = self.docs.iter().position(|d| d.rel == cur) else {
+            return false;
+        };
+        let center = {
+            let d = &self.docs[i];
+            [
+                (d.doc.width() as f32 * d.doc.world_tile() / 2.0).round(),
+                (d.doc.height() as f32 * d.doc.world_tile() / 2.0).round(),
+            ]
+        };
+        let payload = DragPayload::Prefab(prefab_name.to_owned());
+        self.handle_canvas_drop(i, root, &payload, center, status);
+        true
+    }
+
     fn texture(
         &mut self,
         ctx: &egui::Context,

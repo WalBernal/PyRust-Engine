@@ -582,3 +582,95 @@ fn herencia_prefab_personalizar_y_restaurar() {
     assert!(h.query_by_label("(personalizado)").is_none());
     let _ = std::fs::remove_dir_all(dir);
 }
+
+#[test]
+fn sprites_galeria_contorno_capas_y_colocar_en_escena() {
+    let dir = temp("etapa2_sprites");
+    let root = dir.join("juego");
+    write(
+        &root,
+        "proyecto.json",
+        r#"{ "titulo": "Prueba", "escena": "escenas/principal.json" }"#,
+    );
+    write(
+        &root,
+        "escenas/principal.json",
+        r##"{ "nombre": "P", "fondo": "#101624", "entidades": [] }"##,
+    );
+    let mut h = harness(options(&dir, Some(root.clone()), Some("escenas/principal.json")));
+    h.run_steps(2);
+
+    // Ir a la pestaña Sprites y abrir la Galería de plantillas pixel-art.
+    h.get_by_label("Sprites").click();
+    h.run_steps(2);
+    h.get_by_label("Galería de plantillas…").click();
+    h.run_steps(2);
+    h.get_by_label("Galería de plantillas pixel-art");
+    h.get_by_label("Crear y editar").click();
+    h.run_steps(2);
+
+    // Se creó imagenes/heroe.png y se ven capas, tramado 2×2 y contorno 1px.
+    assert!(full(&root, "imagenes/heroe.png").is_file());
+    h.get_by_label("CAPAS");
+    h.get_by_label("Detalles");
+    h.get_by_label("Base");
+    h.get_by_label("Fondo");
+    h.get_by_label("Tramado 2×2");
+    h.get_by_label("Contorno 1px").click();
+    h.run_steps(2);
+
+    // Flujo directo Sprite -> Escena en 1 clic: guarda, crea prefab y lo coloca en la escena.
+    h.get_by_label("Colocar en escena").click();
+    h.run_steps(3);
+    assert!(full(&root, "prefabs/heroe.json").is_file());
+    h.get_by_label("prefab heroe");
+    let _ = std::fs::remove_dir_all(dir);
+}
+
+#[test]
+fn estudio_audio_presets_adsr_y_secuenciador_wav() {
+    let dir = temp("etapa2_audio");
+    let root = dir.join("juego");
+    write(
+        &root,
+        "proyecto.json",
+        r#"{ "titulo": "Prueba", "escena": "escenas/principal.json" }"#,
+    );
+    write(
+        &root,
+        "escenas/principal.json",
+        r##"{ "nombre": "P", "fondo": "#101624", "entidades": [] }"##,
+    );
+    let mut h = harness(options(&dir, Some(root.clone()), Some("escenas/principal.json")));
+    h.run_steps(2);
+
+    // Abrir la pestaña de Audio del dock inferior y lanzar el Estudio de Audio 8-bit.
+    h.get_by_label("Audio").click();
+    h.run_steps(2);
+    h.get_by_label("+ Estudio de Audio 8-bit").click();
+    h.run_steps(2);
+
+    // Categorías de presets + controles ADSR y efectos retro visibles.
+    h.get_by_label("UI y Botones").click();
+    h.run_steps(2);
+    h.get_by_label("Clic");
+    h.get_by_label("Abrir modal");
+    h.get_by_label("Envolvente ADSR:");
+    h.get_by_label("Efectos Retro:");
+
+    // Cambiar al mini-secuenciador de fanfarrias y exportar a sonidos/fanfarria_victoria.wav.
+    h.get_by_label("Secuenciador (Melodías)").click();
+    h.run_steps(2);
+    h.get_by_label("Fanfarria Victoria");
+    h.get_by_label("Do6");
+    h.get_by_label("Do5");
+    h.get_by_label("Guardar melodía en sonidos/").click();
+    h.run_steps(2);
+
+    let wav_path = full(&root, "sonidos/fanfarria_victoria.wav");
+    assert!(wav_path.is_file(), "debe exportar la melodía a WAV");
+    let bytes = std::fs::read(&wav_path).unwrap();
+    assert_eq!(&bytes[0..4], b"RIFF");
+    assert_eq!(&bytes[8..12], b"WAVE");
+    let _ = std::fs::remove_dir_all(dir);
+}

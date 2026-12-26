@@ -38,6 +38,7 @@ pub mod project;
 mod recipes;
 mod runner;
 mod settings;
+mod sprite_templates;
 mod sprites;
 mod status;
 mod theme;

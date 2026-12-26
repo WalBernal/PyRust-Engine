@@ -1,5 +1,6 @@
 //! Pestaña de sprites: editor de *pixel art* con hoja de cuadros y vista previa.
 
+use std::collections::HashMap;
 use std::path::Path;
 use std::time::SystemTime;
 
@@ -12,6 +13,9 @@ use crate::history::History;
 use crate::icons::{self, ButtonStyle, Icon};
 use crate::pixels::{PixelImage, Rgba, TRANSPARENT};
 use crate::project::{self, ProjectFiles, full, valid_name};
+use crate::sprite_templates::{
+    PaletteKind, SPRITE_TEMPLATES, SpriteTemplate, TemplateCategory,
+};
 use crate::status::Status;
 use crate::theme;
 
@@ -22,8 +26,10 @@ pub enum Tool {
     Pencil,
     /// Borra (pinta transparente).
     Eraser,
-    /// Bote de pintura.
+    /// Bote de pintura sólido.
     Fill,
+    /// Relleno con tramado 2×2 (dithering retro).
+    DitherFill,
     /// Toma el color de un píxel.
     Picker,
     /// Línea recta.
@@ -37,10 +43,11 @@ pub enum Tool {
 }
 
 impl Tool {
-    const ALL: [Tool; 8] = [
+    const ALL: [Tool; 9] = [
         Tool::Pencil,
         Tool::Eraser,
         Tool::Fill,
+        Tool::DitherFill,
         Tool::Picker,
         Tool::Line,
         Tool::Rect,
@@ -53,6 +60,7 @@ impl Tool {
             Tool::Pencil => "Lápiz (B)",
             Tool::Eraser => "Goma (E)",
             Tool::Fill => "Relleno (G)",
+            Tool::DitherFill => "Tramado 2×2 (D)",
             Tool::Picker => "Cuentagotas (I)",
             Tool::Line => "Línea (L)",
             Tool::Rect => "Rectángulo (R)",
@@ -66,6 +74,7 @@ impl Tool {
             Tool::Pencil => Icon::Pencil,
             Tool::Eraser => Icon::Eraser,
             Tool::Fill => Icon::Bucket,
+            Tool::DitherFill => Icon::Layers,
             Tool::Picker => Icon::Picker,
             Tool::Line => Icon::Line,
             Tool::Rect => Icon::Rect,
@@ -75,17 +84,119 @@ impl Tool {
     }
 }
 
+/// Nombres de las 3 capas editables del editor de Sprites.
+const LAYER_NAMES: [&str; 3] = ["Fondo", "Base", "Detalles"];
+
+/// Pila simple de 3 capas (`Fondo`, `Base`, `Detalles`) que se aplanan al guardar PNG.
+#[derive(Debug, Clone, PartialEq, Eq)]
+struct SpriteLayers {
+    layers: [PixelImage; 3],
+    visible: [bool; 3],
+    active: usize,
+}
+
+impl SpriteLayers {
+    fn from_base(img: PixelImage) -> Self {
+        let (w, h) = (img.width, img.height);
+        Self {
+            layers: [PixelImage::new(w, h), img, PixelImage::new(w, h)],
+            visible: [true, true, true],
+            active: 1,
+        }
+    }
+
+    fn width(&self) -> u32 {
+        self.layers[1].width
+    }
+
+    fn height(&self) -> u32 {
+        self.layers[1].height
+    }
+
+    fn active_mut(&mut self) -> &mut PixelImage {
+        let idx = self.active.min(2);
+        &mut self.layers[idx]
+    }
+
+    /// Combina las capas visibles de abajo hacia arriba (`Fondo` -> `Base` -> `Detalles`).
+    fn composite(&self) -> PixelImage {
+        let mut out = PixelImage::new(self.width(), self.height());
+        for (idx, layer) in self.layers.iter().enumerate() {
+            if self.visible[idx] {
+                out.composite_over(layer);
+            }
+        }
+        out
+    }
+
+    fn resized(&self, w: u32, h: u32) -> Self {
+        Self {
+            layers: [
+                self.layers[0].resized(w, h),
+                self.layers[1].resized(w, h),
+                self.layers[2].resized(w, h),
+            ],
+            visible: self.visible,
+            active: self.active,
+        }
+    }
+
+    fn flip_h(&mut self, region: Option<(u32, u32, u32, u32)>) {
+        for l in &mut self.layers {
+            l.flip_h(region);
+        }
+    }
+
+    fn flip_v(&mut self, region: Option<(u32, u32, u32, u32)>) {
+        for l in &mut self.layers {
+            l.flip_v(region);
+        }
+    }
+
+    fn append_frame(&self, fw: u32, copy_from: Option<usize>) -> Self {
+        Self {
+            layers: [
+                self.layers[0].append_frame(fw, copy_from),
+                self.layers[1].append_frame(fw, copy_from),
+                self.layers[2].append_frame(fw, copy_from),
+            ],
+            visible: self.visible,
+            active: self.active,
+        }
+    }
+
+    fn remove_frame(&self, fw: u32, index: usize) -> Option<Self> {
+        Some(Self {
+            layers: [
+                self.layers[0].remove_frame(fw, index)?,
+                self.layers[1].remove_frame(fw, index)?,
+                self.layers[2].remove_frame(fw, index)?,
+            ],
+            visible: self.visible,
+            active: self.active,
+        })
+    }
+
+    fn flatten(&mut self) {
+        let merged = self.composite();
+        let (w, h) = (merged.width, merged.height);
+        self.layers = [PixelImage::new(w, h), merged, PixelImage::new(w, h)];
+        self.visible = [true, true, true];
+        self.active = 1;
+    }
+}
+
 struct Stroke2 {
-    before: PixelImage,
+    before: SpriteLayers,
     start: (i32, i32),
     last: (i32, i32),
 }
 
 struct SpriteDoc {
     rel: String,
-    image: PixelImage,
+    layers: SpriteLayers,
     saved: PixelImage,
-    history: History<PixelImage>,
+    history: History<SpriteLayers>,
     texture: Option<TextureHandle>,
     changed: bool,
     /// Tamaño de cada cuadro si la imagen es una hoja de sprites.
@@ -96,18 +207,22 @@ struct SpriteDoc {
 }
 
 impl SpriteDoc {
+    fn composite(&self) -> PixelImage {
+        self.layers.composite()
+    }
+
     fn dirty(&self) -> bool {
-        self.image != self.saved
+        self.composite() != self.saved
     }
 
     fn frames(&self) -> Vec<Rect> {
         let Some([fw, fh]) = self.frame.filter(|f| f[0] > 0 && f[1] > 0) else {
             return vec![Rect::from_min_max(Pos2::ZERO, pos2(1.0, 1.0))];
         };
-        let (w, h) = (self.image.width as f32, self.image.height as f32);
+        let (w, h) = (self.layers.width() as f32, self.layers.height() as f32);
         let mut out = Vec::new();
-        for y in 0..(self.image.height / fh) {
-            for x in 0..(self.image.width / fw) {
+        for y in 0..(self.layers.height() / fh) {
+            for x in 0..(self.layers.width() / fw) {
                 let min = pos2((x * fw) as f32 / w, (y * fh) as f32 / h);
                 out.push(Rect::from_min_size(min, vec2(fw as f32 / w, fh as f32 / h)));
             }
@@ -125,12 +240,22 @@ struct NewImage {
     height: u32,
 }
 
+struct TemplateGallery {
+    category: Option<TemplateCategory>,
+    selected_id: &'static str,
+    name: String,
+    scale: u32,
+}
+
 /// Estado de la pestaña de sprites.
 pub struct SpriteTab {
     docs: Vec<SpriteDoc>,
     current: Option<String>,
     tool: Tool,
     color: Rgba,
+    color_b: Rgba,
+    dither_brush: bool,
+    palette_kind: PaletteKind,
     brush_size: i32,
     mirror_x: bool,
     mirror_y: bool,
@@ -138,10 +263,14 @@ pub struct SpriteTab {
     show_grid: bool,
     fps: f32,
     new_image: Option<NewImage>,
+    gallery: Option<TemplateGallery>,
+    template_thumbs: HashMap<&'static str, TextureHandle>,
     resize: Option<[u32; 2]>,
     checker: Option<TextureHandle>,
     /// Solicitud de crear un prefab nuevo a partir de esta imagen (la recoge `app.rs`).
     pub create_prefab_request: Option<(String, Option<[u32; 2]>)>,
+    /// Solicitud de guardar el sprite, crear/actualizar prefab y colocarlo en el centro de la escena actual.
+    pub place_in_scene_request: Option<(String, Option<[u32; 2]>)>,
 }
 
 impl Default for SpriteTab {
@@ -152,6 +281,9 @@ impl Default for SpriteTab {
             current: None,
             tool: Tool::Pencil,
             color: [r, g, b, 255],
+            color_b: [0x14, 0x10, 0x20, 255],
+            dither_brush: false,
+            palette_kind: PaletteKind::Classic,
             brush_size: 1,
             mirror_x: false,
             mirror_y: false,
@@ -159,9 +291,12 @@ impl Default for SpriteTab {
             show_grid: true,
             fps: 8.0,
             new_image: None,
+            gallery: None,
+            template_thumbs: HashMap::new(),
             resize: None,
             checker: None,
             create_prefab_request: None,
+            place_in_scene_request: None,
         }
     }
 }
@@ -183,7 +318,7 @@ impl SpriteTab {
             self.docs.push(SpriteDoc {
                 rel: rel.to_owned(),
                 saved: image.clone(),
-                image,
+                layers: SpriteLayers::from_base(image),
                 history: History::new(200),
                 texture: None,
                 changed: true,
@@ -213,8 +348,9 @@ impl SpriteTab {
             .find(|d| d.rel == rel)
             .ok_or("imagen no abierta")?;
         let path = full(root, rel);
-        doc.image.save(&path)?;
-        doc.saved = doc.image.clone();
+        let flat = doc.composite();
+        flat.save(&path)?;
+        doc.saved = flat;
         doc.mtime = mtime(&path);
         Ok(format!("Guardada {rel}"))
     }
@@ -245,7 +381,7 @@ impl SpriteTab {
             if now != doc.mtime && !doc.dirty() && doc.stroke.is_none() {
                 if let Ok(img) = PixelImage::load(&path) {
                     doc.saved = img.clone();
-                    doc.image = img;
+                    doc.layers = SpriteLayers::from_base(img);
                     doc.changed = true;
                 }
                 doc.mtime = now;
@@ -259,6 +395,17 @@ impl SpriteTab {
             name: String::new(),
             width: 16,
             height: 16,
+        });
+    }
+
+    /// Abre la galería de plantillas *pixel art* editables.
+    pub fn open_gallery(&mut self) {
+        let first = &SPRITE_TEMPLATES[0];
+        self.gallery = Some(TemplateGallery {
+            category: None,
+            selected_id: first.id,
+            name: first.id.to_owned(),
+            scale: 1,
         });
     }
 
@@ -316,6 +463,52 @@ impl SpriteTab {
         Ok(format!("Creada {rel}"))
     }
 
+    fn create_from_template(
+        &mut self,
+        root: &Path,
+        tpl: &SpriteTemplate,
+        raw_name: &str,
+        scale: u32,
+    ) -> Result<String, String> {
+        let base = raw_name.trim();
+        if !valid_name(base) {
+            return Err("usa solo letras, números y _ para el nombre".to_owned());
+        }
+        let mut name = base.to_owned();
+        if full(root, &format!("imagenes/{name}.png")).exists() {
+            for n in 2..=99 {
+                let cand = format!("{base}_{n}");
+                if !full(root, &format!("imagenes/{cand}.png")).exists() {
+                    name = cand;
+                    break;
+                }
+            }
+        }
+        let rel = format!("imagenes/{name}.png");
+        let path = full(root, &rel);
+        let img = tpl.render(scale);
+        img.save(&path)?;
+        self.open(root, &rel)?;
+        Ok(format!(
+            "Plantilla «{}» creada en {rel} ({}×{} px)",
+            tpl.label, img.width, img.height
+        ))
+    }
+
+    fn template_thumb(&mut self, ctx: &egui::Context, tpl: &SpriteTemplate) -> TextureHandle {
+        self.template_thumbs
+            .entry(tpl.id)
+            .or_insert_with(|| {
+                let img = tpl.render(1);
+                let color = ColorImage::from_rgba_unmultiplied(
+                    [img.width as usize, img.height as usize],
+                    &img.as_bytes(),
+                );
+                ctx.load_texture(format!("tpl:{}", tpl.id), color, TextureOptions::NEAREST)
+            })
+            .clone()
+    }
+
     /// Dibuja la pestaña.
     pub fn ui(
         &mut self,
@@ -340,33 +533,77 @@ impl SpriteTab {
 
         egui::Panel::right("sprite_tools")
             .resizable(false)
-            .exact_size(250.0)
+            .exact_size(265.0)
             .show(ui, |ui| {
                 ScrollArea::vertical().show(ui, |ui| self.tools_panel(ui, idx, root, status));
             });
 
         egui::CentralPanel::default_margins().show(ui, |ui| {
             let Some(i) = idx else {
-                ui.centered_and_justified(|ui| {
+                ui.vertical_centered(|ui| {
+                    ui.add_space(70.0);
+                    ui.heading("Estudio de Sprites");
+                    ui.add_space(6.0);
                     ui.label(
-                        RichText::new("Elige una imagen a la izquierda o crea una nueva.")
-                            .color(theme::dim()),
+                        RichText::new(
+                            "Elige una imagen a la izquierda, crea un lienzo vacío o abre una plantilla editable.",
+                        )
+                        .color(theme::dim()),
                     );
+                    ui.add_space(12.0);
+                    ui.horizontal(|ui| {
+                        ui.add_space((ui.available_width() - 320.0).max(0.0) * 0.5);
+                        if icons::button(
+                            ui,
+                            Icon::Image,
+                            "Galería de plantillas…",
+                            ButtonStyle::Primary(theme::accent()),
+                        )
+                        .clicked()
+                        {
+                            self.open_gallery();
+                        }
+                        if icons::button(ui, Icon::Plus, "Nueva imagen vacía…", ButtonStyle::Normal)
+                            .clicked()
+                        {
+                            self.ask_new_image();
+                        }
+                    });
                 });
                 return;
             };
             self.shortcuts(ui, i);
+            let mut open_gallery_now = false;
             let doc = &mut self.docs[i];
-            ui.horizontal(|ui| {
+            ui.horizontal_wrapped(|ui| {
                 ui.label(RichText::new(&doc.rel).strong());
                 ui.label(
-                    RichText::new(format!("{}×{} px", doc.image.width, doc.image.height))
+                    RichText::new(format!("{}×{} px", doc.layers.width(), doc.layers.height()))
                         .color(theme::dim()),
                 );
                 if doc.dirty() {
                     ui.label(RichText::new("● sin guardar").color(theme::warning()));
                 }
+                if icons::button(ui, Icon::Image, "Plantillas…", ButtonStyle::Flat)
+                    .on_hover_text("Abre la galería de 14 plantillas pixel-art editables")
+                    .clicked()
+                {
+                    open_gallery_now = true;
+                }
                 ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                    if icons::button(
+                        ui,
+                        Icon::Scene,
+                        "Colocar en escena",
+                        ButtonStyle::Primary(theme::ok()),
+                    )
+                    .on_hover_text(
+                        "Guarda este sprite, crea/actualiza su prefab y lo coloca en el centro de la escena actual",
+                    )
+                    .clicked()
+                    {
+                        self.place_in_scene_request = Some((doc.rel.clone(), doc.frame));
+                    }
                     if icons::button(
                         ui,
                         Icon::Prefab,
@@ -382,9 +619,13 @@ impl SpriteTab {
                     }
                 });
             });
+            if open_gallery_now {
+                self.open_gallery();
+            }
             // Tira visual de fotogramas cuando la imagen es una hoja de animación.
+            let doc = &mut self.docs[i];
             if let Some([fw, fh]) = doc.frame.filter(|f| f[0] > 0 && f[1] > 0) {
-                let count = (doc.image.width / fw).max(1) as usize;
+                let count = (doc.layers.width() / fw).max(1) as usize;
                 egui::Frame::new()
                     .fill(theme::surface())
                     .corner_radius(6.0)
@@ -401,9 +642,10 @@ impl SpriteTab {
                                 .on_hover_text("Añade un cuadro vacío a la derecha")
                                 .clicked()
                             {
-                                let before = doc.image.clone();
-                                doc.image = doc.image.append_frame(fw, None);
-                                doc.history.record(before, &doc.image);
+                                let before = doc.layers.clone();
+                                doc.layers = doc.layers.append_frame(fw, None);
+                                doc.history
+                                    .record_labeled(before, &doc.layers, "Nuevo cuadro");
                                 doc.changed = true;
                             }
                             if ui
@@ -411,10 +653,11 @@ impl SpriteTab {
                                 .on_hover_text("Copia el último cuadro para animar el siguiente")
                                 .clicked()
                             {
-                                let before = doc.image.clone();
-                                doc.image =
-                                    doc.image.append_frame(fw, Some(count.saturating_sub(1)));
-                                doc.history.record(before, &doc.image);
+                                let before = doc.layers.clone();
+                                doc.layers =
+                                    doc.layers.append_frame(fw, Some(count.saturating_sub(1)));
+                                doc.history
+                                    .record_labeled(before, &doc.layers, "Duplicar cuadro");
                                 doc.changed = true;
                             }
                             if count > 1
@@ -422,11 +665,12 @@ impl SpriteTab {
                                     .small_button("Quitar último")
                                     .on_hover_text("Elimina el último cuadro de la tira")
                                     .clicked()
-                                && let Some(next) = doc.image.remove_frame(fw, count - 1)
+                                && let Some(next) = doc.layers.remove_frame(fw, count - 1)
                             {
-                                let before = doc.image.clone();
-                                doc.image = next;
-                                doc.history.record(before, &doc.image);
+                                let before = doc.layers.clone();
+                                doc.layers = next;
+                                doc.history
+                                    .record_labeled(before, &doc.layers, "Quitar cuadro");
                                 doc.changed = true;
                             }
                             ui.checkbox(&mut self.onion_skin, "Papel cebolla")
@@ -439,6 +683,8 @@ impl SpriteTab {
             let opts = CanvasOpts {
                 tool: self.tool,
                 color: self.color,
+                color_b: self.color_b,
+                dither_brush: self.dither_brush,
                 brush_size: self.brush_size,
                 mirror_x: self.mirror_x,
                 mirror_y: self.mirror_y,
@@ -462,17 +708,18 @@ impl SpriteTab {
         ui.input_mut(|input| {
             use egui::{Key, Modifiers};
             if input.consume_key(Modifiers::COMMAND, Key::Z) {
-                doc.changed |= doc.history.undo(&mut doc.image);
+                doc.changed |= doc.history.undo(&mut doc.layers);
             }
             if input.consume_key(Modifiers::COMMAND, Key::Y)
                 || input.consume_key(Modifiers::COMMAND | Modifiers::SHIFT, Key::Z)
             {
-                doc.changed |= doc.history.redo(&mut doc.image);
+                doc.changed |= doc.history.redo(&mut doc.layers);
             }
             for (key, tool) in [
                 (Key::B, Tool::Pencil),
                 (Key::E, Tool::Eraser),
                 (Key::G, Tool::Fill),
+                (Key::D, Tool::DitherFill),
                 (Key::I, Tool::Picker),
                 (Key::L, Tool::Line),
                 (Key::O, Tool::Ellipse),
@@ -498,7 +745,18 @@ impl SpriteTab {
         status: &mut Status,
     ) {
         ui.add_space(6.0);
-        ui.heading("Herramientas");
+        ui.horizontal(|ui| {
+            ui.heading("Herramientas");
+            ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                if ui
+                    .small_button("Plantillas")
+                    .on_hover_text("Galería de plantillas pixel-art editables")
+                    .clicked()
+                {
+                    self.open_gallery();
+                }
+            });
+        });
         ui.horizontal_wrapped(|ui| {
             ui.spacing_mut().item_spacing = vec2(4.0, 4.0);
             for tool in Tool::ALL {
@@ -512,6 +770,29 @@ impl SpriteTab {
             ui.label(RichText::new("Pincel:").small().color(theme::dim()));
             for sz in [1, 2, 3, 4] {
                 ui.selectable_value(&mut self.brush_size, sz, format!("{sz}px"));
+            }
+        });
+        ui.horizontal_wrapped(|ui| {
+            ui.checkbox(&mut self.dither_brush, "Tramado 2×2")
+                .on_hover_text("Alterna Color A y Color B en tablero para sombreado retro");
+            if let Some(i) = idx
+                && ui
+                    .small_button("Contorno 1px")
+                    .on_hover_text("Añade un borde automático de 1 px con el Color B (o Color A)")
+                    .clicked()
+            {
+                let outline = if self.color_b[3] > 0 {
+                    self.color_b
+                } else {
+                    self.color
+                };
+                let doc = &mut self.docs[i];
+                let before = doc.layers.clone();
+                doc.layers.active_mut().auto_outline(outline);
+                doc.history
+                    .record_labeled(before, &doc.layers, "Contorno 1px");
+                doc.changed = true;
+                status.live("Contorno automático de 1 px aplicado");
             }
         });
         ui.horizontal(|ui| {
@@ -530,16 +811,16 @@ impl SpriteTab {
             if let Some(i) = idx {
                 if icons::tool_button(ui, Icon::FlipH, false, "Voltear horizontalmente").clicked() {
                     let doc = &mut self.docs[i];
-                    let before = doc.image.clone();
-                    doc.image.flip_h(None);
-                    doc.history.record(before, &doc.image);
+                    let before = doc.layers.clone();
+                    doc.layers.flip_h(None);
+                    doc.history.record_labeled(before, &doc.layers, "Voltear H");
                     doc.changed = true;
                 }
                 if icons::tool_button(ui, Icon::FlipV, false, "Voltear verticalmente").clicked() {
                     let doc = &mut self.docs[i];
-                    let before = doc.image.clone();
-                    doc.image.flip_v(None);
-                    doc.history.record(before, &doc.image);
+                    let before = doc.layers.clone();
+                    doc.layers.flip_v(None);
+                    doc.history.record_labeled(before, &doc.layers, "Voltear V");
                     doc.changed = true;
                 }
             }
@@ -550,20 +831,90 @@ impl SpriteTab {
                 .color(theme::dim()),
         );
 
-        ui.separator();
-        ui.heading("Color");
-        ui.horizontal(|ui| {
-            let (rect, _) = ui.allocate_exact_size(vec2(36.0, 36.0), Sense::hover());
-            swatch(ui, rect, self.color, true);
-            let mut c = color32(self.color);
-            if ui.color_edit_button_srgba(&mut c).changed() {
-                self.color = c.to_srgba_unmultiplied();
+        // --- Capas simples (Fondo / Base / Detalles) ------------------------
+        if let Some(i) = idx {
+            ui.separator();
+            let doc = &mut self.docs[i];
+            ui.horizontal(|ui| {
+                ui.label(RichText::new("CAPAS").small().strong().color(theme::dim()));
+                ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                    if ui
+                        .small_button("Aplanar")
+                        .on_hover_text("Combina todas las capas visibles en la capa Base")
+                        .clicked()
+                    {
+                        let before = doc.layers.clone();
+                        doc.layers.flatten();
+                        doc.history
+                            .record_labeled(before, &doc.layers, "Aplanar capas");
+                        doc.changed = true;
+                    }
+                });
+            });
+            // Mostrar de arriba abajo: Detalles (2), Base (1), Fondo (0).
+            for layer_idx in (0..3).rev() {
+                ui.horizontal(|ui| {
+                    let mut vis = doc.layers.visible[layer_idx];
+                    if ui
+                        .checkbox(&mut vis, "")
+                        .on_hover_text("Mostrar u ocultar esta capa")
+                        .changed()
+                    {
+                        doc.layers.visible[layer_idx] = vis;
+                        doc.changed = true;
+                    }
+                    let selected = doc.layers.active == layer_idx;
+                    if ui
+                        .selectable_label(selected, LAYER_NAMES[layer_idx])
+                        .clicked()
+                    {
+                        doc.layers.active = layer_idx;
+                    }
+                });
             }
-            ui.label(RichText::new(project::to_hex(self.color)).monospace());
+        }
+
+        // --- Color A / B y Paletas Temáticas --------------------------------
+        ui.separator();
+        ui.heading("Color y Paleta");
+        ui.horizontal(|ui| {
+            let (rect_a, _) = ui.allocate_exact_size(vec2(28.0, 28.0), Sense::hover());
+            swatch(ui, rect_a, self.color, true);
+            let mut ca = color32(self.color);
+            if ui.color_edit_button_srgba(&mut ca).changed() {
+                self.color = ca.to_srgba_unmultiplied();
+            }
+            let (rect_b, _) = ui.allocate_exact_size(vec2(22.0, 22.0), Sense::hover());
+            swatch(ui, rect_b, self.color_b, false);
+            let mut cb = color32(self.color_b);
+            if ui
+                .color_edit_button_srgba(&mut cb)
+                .on_hover_text("Color B (tramado 2×2 y contorno 1px)")
+                .changed()
+            {
+                self.color_b = cb.to_srgba_unmultiplied();
+            }
+            if ui
+                .small_button("A/B")
+                .on_hover_text("Intercambiar Color A y Color B")
+                .clicked()
+            {
+                std::mem::swap(&mut self.color, &mut self.color_b);
+            }
+        });
+        ui.horizontal(|ui| {
+            ui.label(RichText::new("Paleta:").small().color(theme::dim()));
+            egui::ComboBox::from_id_salt("paleta_tematica")
+                .selected_text(self.palette_kind.label())
+                .width(150.0)
+                .show_ui(ui, |ui| {
+                    for kind in PaletteKind::ALL {
+                        ui.selectable_value(&mut self.palette_kind, kind, kind.label());
+                    }
+                });
         });
         ui.add_space(4.0);
-        let mut palette: Vec<Rgba> = vec![TRANSPARENT];
-        palette.extend(theme::PALETTE.iter().map(|&[r, g, b]| [r, g, b, 255]));
+        let palette = self.palette_kind.colors();
         if let Some(c) = palette_grid(ui, &palette, self.color, "paleta") {
             self.color = c;
             if self.tool == Tool::Picker {
@@ -571,7 +922,7 @@ impl SpriteTab {
             }
         }
         if let Some(i) = idx {
-            let used = self.docs[i].image.used_colors(24);
+            let used = self.docs[i].composite().used_colors(24);
             if !used.is_empty() {
                 ui.label(
                     RichText::new("Colores de esta imagen")
@@ -608,14 +959,14 @@ impl SpriteTab {
             .checkbox(&mut sheet, "Hoja de cuadros (animación)")
             .changed()
         {
-            doc.frame = sheet.then_some([doc.image.height.min(doc.image.width); 2]);
+            doc.frame = sheet.then_some([doc.layers.height().min(doc.layers.width()); 2]);
         }
         if let Some(frame) = &mut doc.frame {
             ui.horizontal(|ui| {
                 ui.label("Cuadro:");
-                ui.add(egui::DragValue::new(&mut frame[0]).range(1..=doc.image.width));
+                ui.add(egui::DragValue::new(&mut frame[0]).range(1..=doc.layers.width()));
                 ui.label("×");
-                ui.add(egui::DragValue::new(&mut frame[1]).range(1..=doc.image.height));
+                ui.add(egui::DragValue::new(&mut frame[1]).range(1..=doc.layers.height()));
             });
             ui.add(egui::Slider::new(&mut self.fps, 1.0..=30.0).text("cuadros/s"));
         }
@@ -631,7 +982,7 @@ impl SpriteTab {
                 .on_hover_text("Ctrl+Z")
                 .clicked()
             {
-                doc.changed |= doc.history.undo(&mut doc.image);
+                doc.changed |= doc.history.undo(&mut doc.layers);
             }
             if ui
                 .add_enabled_ui(doc.history.can_redo(), |ui| {
@@ -641,10 +992,10 @@ impl SpriteTab {
                 .on_hover_text("Ctrl+Y")
                 .clicked()
             {
-                doc.changed |= doc.history.redo(&mut doc.image);
+                doc.changed |= doc.history.redo(&mut doc.layers);
             }
             if ui.button("Tamaño…").clicked() {
-                self.resize = Some([doc.image.width, doc.image.height]);
+                self.resize = Some([doc.layers.width(), doc.layers.height()]);
             }
         });
         let rel = doc.rel.clone();
@@ -661,7 +1012,7 @@ impl SpriteTab {
 
     fn dialogs(&mut self, ctx: &egui::Context, root: &Path, status: &mut Status) {
         if let Some(new) = &mut self.new_image {
-            let (mut create, mut close) = (false, false);
+            let (mut create, mut close, mut open_tpl) = (false, false, false);
             let modal = egui::Modal::new(Id::unique("nueva_imagen")).show(ctx, |ui| {
                 ui.heading("Nueva imagen");
                 ui.horizontal(|ui| {
@@ -694,10 +1045,14 @@ impl SpriteTab {
                 ui.horizontal(|ui| {
                     create = ui.button("Crear").clicked()
                         || ui.input(|i| i.key_pressed(egui::Key::Enter));
+                    open_tpl = ui.button("Usar plantilla pixel-art…").clicked();
                     close = ui.button("Cancelar").clicked();
                 });
             });
-            if create {
+            if open_tpl {
+                self.new_image = None;
+                self.open_gallery();
+            } else if create {
                 let new = self.new_image.take().expect("diálogo abierto");
                 match self.create_image(root, &new) {
                     Ok(msg) => status.ok(msg),
@@ -708,6 +1063,142 @@ impl SpriteTab {
                 }
             } else if close || modal.should_close() {
                 self.new_image = None;
+            }
+        }
+
+        // Galería de plantillas pixel-art editables (14 siluetas en 16×16 o 32×32).
+        if self.gallery.is_some() {
+            // Preparar miniaturas en caché antes de tomar préstamo mutable de self.gallery.
+            let thumbs: Vec<(&'static str, TextureHandle)> = SPRITE_TEMPLATES
+                .iter()
+                .map(|t| (t.id, self.template_thumb(ctx, t)))
+                .collect();
+            let (mut create, mut close) = (false, false);
+            let modal = egui::Modal::new(Id::unique("galeria_sprites")).show(ctx, |ui| {
+                ui.set_min_width(470.0);
+                let g = self.gallery.as_mut().expect("galería abierta");
+                ui.heading("Galería de plantillas pixel-art");
+                ui.label(
+                    RichText::new(
+                        "Elige una silueta editable, ponle nombre y personalízala en el editor de Sprites.",
+                    )
+                    .small()
+                    .color(theme::dim()),
+                );
+                ui.add_space(4.0);
+                ui.horizontal_wrapped(|ui| {
+                    ui.selectable_value(&mut g.category, None, "Todas");
+                    for cat in TemplateCategory::ALL {
+                        ui.selectable_value(&mut g.category, Some(cat), cat.label());
+                    }
+                });
+                ui.separator();
+                ScrollArea::vertical().max_height(240.0).show(ui, |ui| {
+                    ui.horizontal_wrapped(|ui| {
+                        ui.spacing_mut().item_spacing = vec2(8.0, 8.0);
+                        for tpl in SPRITE_TEMPLATES {
+                            if let Some(cat) = g.category
+                                && tpl.category != cat
+                            {
+                                continue;
+                            }
+                            let selected = g.selected_id == tpl.id;
+                            let (rect, resp) =
+                                ui.allocate_exact_size(vec2(82.0, 74.0), Sense::click());
+                            let painter = ui.painter();
+                            painter.rect_filled(
+                                rect,
+                                6.0,
+                                if selected {
+                                    theme::accent().gamma_multiply(0.18)
+                                } else {
+                                    theme::editor()
+                                },
+                            );
+                            painter.rect_stroke(
+                                rect,
+                                6.0,
+                                Stroke::new(
+                                    if selected { 1.8 } else { 1.0 },
+                                    if selected {
+                                        theme::accent()
+                                    } else {
+                                        theme::border()
+                                    },
+                                ),
+                                egui::StrokeKind::Inside,
+                            );
+                            if let Some((_, tex)) = thumbs.iter().find(|(id, _)| *id == tpl.id) {
+                                let img_rect = Rect::from_center_size(
+                                    pos2(rect.center().x, rect.top() + 28.0),
+                                    vec2(40.0, 40.0),
+                                );
+                                painter.image(
+                                    tex.id(),
+                                    img_rect,
+                                    Rect::from_min_max(Pos2::ZERO, pos2(1.0, 1.0)),
+                                    Color32::WHITE,
+                                );
+                            }
+                            painter.text(
+                                pos2(rect.center().x, rect.bottom() - 11.0),
+                                egui::Align2::CENTER_CENTER,
+                                tpl.label,
+                                egui::FontId::proportional(11.5),
+                                theme::text(),
+                            );
+                            if resp.clicked() {
+                                g.selected_id = tpl.id;
+                                g.name = tpl.id.to_owned();
+                            }
+                            if resp.double_clicked() {
+                                g.selected_id = tpl.id;
+                                g.name = tpl.id.to_owned();
+                                create = true;
+                            }
+                        }
+                    });
+                });
+                ui.separator();
+                ui.horizontal(|ui| {
+                    ui.label("Archivo:");
+                    ui.add(egui::TextEdit::singleline(&mut g.name).desired_width(150.0));
+                    ui.label(".png");
+                    ui.separator();
+                    ui.label("Tamaño:");
+                    ui.selectable_value(&mut g.scale, 1, "16×16");
+                    ui.selectable_value(&mut g.scale, 2, "32×32");
+                });
+                ui.add_space(6.0);
+                ui.horizontal(|ui| {
+                    if icons::button(
+                        ui,
+                        Icon::Plus,
+                        "Crear y editar",
+                        ButtonStyle::Primary(theme::ok()),
+                    )
+                    .clicked()
+                    {
+                        create = true;
+                    }
+                    if ui.button("Cancelar").clicked() {
+                        close = true;
+                    }
+                });
+            });
+            if create {
+                let g = self.gallery.take().expect("galería abierta");
+                if let Some(tpl) = SPRITE_TEMPLATES.iter().find(|t| t.id == g.selected_id) {
+                    match self.create_from_template(root, tpl, &g.name, g.scale) {
+                        Ok(msg) => status.ok(msg),
+                        Err(e) => {
+                            status.error(e);
+                            self.gallery = Some(g);
+                        }
+                    }
+                }
+            } else if close || modal.should_close() {
+                self.gallery = None;
             }
         }
 
@@ -740,9 +1231,10 @@ impl SpriteTab {
                     .as_ref()
                     .and_then(|rel| self.docs.iter_mut().find(|d| &d.rel == rel))
                 {
-                    let before = doc.image.clone();
-                    doc.image = doc.image.resized(w, h);
-                    doc.history.record(before, &doc.image);
+                    let before = doc.layers.clone();
+                    doc.layers = doc.layers.resized(w, h);
+                    doc.history
+                        .record_labeled(before, &doc.layers, "Cambiar tamaño");
                     doc.changed = true;
                 }
                 self.resize = None;
@@ -809,8 +1301,9 @@ fn upload(ctx: &egui::Context, doc: &mut SpriteDoc) {
     if !doc.changed && doc.texture.is_some() {
         return;
     }
-    let size = [doc.image.width as usize, doc.image.height as usize];
-    let img = ColorImage::from_rgba_unmultiplied(size, &doc.image.as_bytes());
+    let flat = doc.composite();
+    let size = [flat.width as usize, flat.height as usize];
+    let img = ColorImage::from_rgba_unmultiplied(size, &flat.as_bytes());
     match &mut doc.texture {
         Some(t) => t.set(img, TextureOptions::NEAREST),
         None => {
@@ -825,6 +1318,8 @@ fn upload(ctx: &egui::Context, doc: &mut SpriteDoc) {
 struct CanvasOpts {
     tool: Tool,
     color: Rgba,
+    color_b: Rgba,
+    dither_brush: bool,
     brush_size: i32,
     mirror_x: bool,
     mirror_y: bool,
@@ -839,7 +1334,8 @@ fn canvas(
     opts: CanvasOpts,
     checker: Option<&TextureHandle>,
 ) -> Option<Rgba> {
-    let (w, h) = (doc.image.width as f32, doc.image.height as f32);
+    let (img_w, img_h) = (doc.layers.width(), doc.layers.height());
+    let (w, h) = (img_w as f32, img_h as f32);
     let avail = ui.available_size();
     let zoom = *doc.zoom.get_or_insert_with(|| {
         ((avail.x - 40.0) / w)
@@ -857,6 +1353,7 @@ fn canvas(
     upload(ui.ctx(), doc);
     let size = vec2(w * zoom, h * zoom);
     let mut picked = None;
+    let composite = doc.composite();
 
     ScrollArea::both()
         .id_salt(("lienzo", doc.rel.as_str()))
@@ -876,7 +1373,7 @@ fn canvas(
                 if opts.onion_skin
                     && let Some([fw, fh]) = doc.frame.filter(|f| f[0] > 0 && f[1] > 0)
                 {
-                    let count = doc.image.width / fw;
+                    let count = img_w / fw;
                     for f in 1..count {
                         let prev_uv = Rect::from_min_size(
                             pos2(((f - 1) * fw) as f32 / w, 0.0),
@@ -884,7 +1381,7 @@ fn canvas(
                         );
                         let dst = Rect::from_min_size(
                             pos2(rect.left() + (f * fw) as f32 * zoom, rect.top()),
-                            vec2(fw as f32 * zoom, fh.min(doc.image.height) as f32 * zoom),
+                            vec2(fw as f32 * zoom, fh.min(img_h) as f32 * zoom),
                         );
                         painter.image(
                             tex.id(),
@@ -900,21 +1397,21 @@ fn canvas(
             // Cuadrícula de píxeles y de cuadros.
             if opts.show_grid && zoom >= 6.0 {
                 let faint = Stroke::new(1.0, Color32::from_white_alpha(14));
-                for x in 1..doc.image.width {
+                for x in 1..img_w {
                     let px = rect.left() + x as f32 * zoom;
                     painter.vline(px, rect.y_range(), faint);
                 }
-                for y in 1..doc.image.height {
+                for y in 1..img_h {
                     let py = rect.top() + y as f32 * zoom;
                     painter.hline(rect.x_range(), py, faint);
                 }
             }
             if let Some([fw, fh]) = doc.frame.filter(|f| f[0] > 0 && f[1] > 0) {
                 let strong = Stroke::new(1.5, theme::accent().gamma_multiply(0.7));
-                for x in (fw..doc.image.width).step_by(fw as usize) {
+                for x in (fw..img_w).step_by(fw as usize) {
                     painter.vline(rect.left() + x as f32 * zoom, rect.y_range(), strong);
                 }
-                for y in (fh..doc.image.height).step_by(fh as usize) {
+                for y in (fh..img_h).step_by(fh as usize) {
                     painter.hline(rect.x_range(), rect.top() + y as f32 * zoom, strong);
                 }
             }
@@ -941,7 +1438,7 @@ fn canvas(
             };
             if let Some(hover) = response.hover_pos() {
                 let (x, y) = to_pixel(hover);
-                if let Some(c) = doc.image.get(x, y) {
+                if let Some(c) = composite.get(x, y) {
                     let cell = Rect::from_min_size(
                         pos2(rect.left() + x as f32 * zoom, rect.top() + y as f32 * zoom),
                         vec2(zoom, zoom),
@@ -966,10 +1463,10 @@ fn canvas(
             let (primary, secondary) =
                 ui.input(|i| (i.pointer.primary_down(), i.pointer.secondary_down()));
             let pointer = response.interact_pointer_pos();
-            // Clic derecho: tomar el color.
+            // Clic derecho: tomar el color compuesto visible.
             if secondary
                 && let Some(p) = pointer
-                && let Some(c) = doc.image.get(to_pixel(p).0, to_pixel(p).1)
+                && let Some(c) = composite.get(to_pixel(p).0, to_pixel(p).1)
             {
                 picked = Some(c);
             }
@@ -978,7 +1475,7 @@ fn canvas(
                 (true, Some(p)) => {
                     let p = to_pixel(p);
                     if opts.tool == Tool::Picker {
-                        if let Some(c) = doc.image.get(p.0, p.1) {
+                        if let Some(c) = composite.get(p.0, p.1) {
                             picked = Some(c);
                         }
                     } else {
@@ -994,7 +1491,7 @@ fn canvas(
             {
                 let p = to_pixel(p);
                 if opts.tool == Tool::Picker {
-                    picked = doc.image.get(p.0, p.1).or(picked);
+                    picked = composite.get(p.0, p.1).or(picked);
                 } else {
                     apply(doc, opts, p);
                     finish_stroke(doc);
@@ -1004,16 +1501,16 @@ fn canvas(
     picked
 }
 
-/// Aplica la herramienta en el píxel `p` (con simetría y tamaño de pincel).
+/// Aplica la herramienta sobre la capa activa en el píxel `p`.
 fn apply(doc: &mut SpriteDoc, opts: CanvasOpts, p: (i32, i32)) {
-    let w = doc.image.width as i32;
-    let h = doc.image.height as i32;
+    let w = doc.layers.width() as i32;
+    let h = doc.layers.height() as i32;
     let stroke = doc.stroke.get_or_insert_with(|| Stroke2 {
-        before: doc.image.clone(),
+        before: doc.layers.clone(),
         start: p,
         last: p,
     });
-    let first = stroke.start == p && stroke.last == p && doc.image == stroke.before;
+    let first = stroke.start == p && stroke.last == p && doc.layers == stroke.before;
     let mx = |pt: (i32, i32)| (w - 1 - pt.0, pt.1);
     let my = |pt: (i32, i32)| (pt.0, h - 1 - pt.1);
     let mut pairs = vec![(stroke.last, p, stroke.start)];
@@ -1029,39 +1526,52 @@ fn apply(doc: &mut SpriteDoc, opts: CanvasOpts, p: (i32, i32)) {
 
     match opts.tool {
         Tool::Pencil | Tool::Eraser => {
-            let c = if opts.tool == Tool::Eraser {
-                TRANSPARENT
-            } else {
-                opts.color
-            };
+            let erase = opts.tool == Tool::Eraser;
+            let c = if erase { TRANSPARENT } else { opts.color };
+            let target = doc.layers.active_mut();
             for (from, to, _) in pairs {
-                if opts.brush_size <= 1 {
-                    doc.image.line(from, to, c);
-                } else {
-                    // Interpolar pasos de la línea pintando bloques de tamaño `brush_size`.
+                if !erase && opts.dither_brush {
                     let steps = (to.0 - from.0).abs().max((to.1 - from.1).abs()).max(1);
                     for s in 0..=steps {
                         let t = s as f32 / steps as f32;
                         let x = (from.0 as f32 + (to.0 - from.0) as f32 * t).round() as i32;
                         let y = (from.1 as f32 + (to.1 - from.1) as f32 * t).round() as i32;
-                        doc.image.stamp(x, y, opts.brush_size, c);
+                        target.dither_stamp(x, y, opts.brush_size, opts.color, opts.color_b);
+                    }
+                } else if opts.brush_size <= 1 {
+                    target.line(from, to, c);
+                } else {
+                    let steps = (to.0 - from.0).abs().max((to.1 - from.1).abs()).max(1);
+                    for s in 0..=steps {
+                        let t = s as f32 / steps as f32;
+                        let x = (from.0 as f32 + (to.0 - from.0) as f32 * t).round() as i32;
+                        let y = (from.1 as f32 + (to.1 - from.1) as f32 * t).round() as i32;
+                        target.stamp(x, y, opts.brush_size, c);
                     }
                 }
             }
         }
         Tool::Fill => {
             if first {
-                doc.image.fill(p.0, p.1, opts.color);
+                doc.layers.active_mut().fill(p.0, p.1, opts.color);
+            }
+        }
+        Tool::DitherFill => {
+            if first {
+                doc.layers
+                    .active_mut()
+                    .dither_fill(p.0, p.1, opts.color, opts.color_b);
             }
         }
         Tool::Line | Tool::Rect | Tool::FilledRect | Tool::Ellipse => {
-            doc.image = stroke.before.clone();
+            doc.layers = stroke.before.clone();
+            let target = doc.layers.active_mut();
             for (_, to, start) in pairs {
                 match opts.tool {
-                    Tool::Line => doc.image.line(start, to, opts.color),
-                    Tool::Rect => doc.image.rect(start, to, opts.color, false),
-                    Tool::FilledRect => doc.image.rect(start, to, opts.color, true),
-                    Tool::Ellipse => doc.image.ellipse(start, to, opts.color, false),
+                    Tool::Line => target.line(start, to, opts.color),
+                    Tool::Rect => target.rect(start, to, opts.color, false),
+                    Tool::FilledRect => target.rect(start, to, opts.color, true),
+                    Tool::Ellipse => target.ellipse(start, to, opts.color, false),
                     _ => {}
                 }
             }
@@ -1074,7 +1584,8 @@ fn apply(doc: &mut SpriteDoc, opts: CanvasOpts, p: (i32, i32)) {
 
 fn finish_stroke(doc: &mut SpriteDoc) {
     if let Some(stroke) = doc.stroke.take() {
-        doc.history.record(stroke.before, &doc.image);
+        doc.history
+            .record_labeled(stroke.before, &doc.layers, "Pintar sprite");
     }
 }
 
@@ -1093,8 +1604,8 @@ fn preview(ui: &mut egui::Ui, doc: &mut SpriteDoc, fps: f32, checker: Option<&Te
     };
     let uv = frames[index];
     let px = vec2(
-        uv.width() * doc.image.width as f32,
-        uv.height() * doc.image.height as f32,
+        uv.width() * doc.layers.width() as f32,
+        uv.height() * doc.layers.height() as f32,
     );
     let scale = (96.0 / px.x.max(px.y)).floor().clamp(1.0, 8.0);
     ui.label(

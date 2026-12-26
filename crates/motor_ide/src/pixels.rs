@@ -268,6 +268,142 @@ impl PixelImage {
         Some(out)
     }
 
+    /// Pinta un bloque cuadrado con tramado 2×2 (tablero de ajedrez entre `color_a` y `color_b`).
+    pub fn dither_stamp(&mut self, x: i32, y: i32, brush: i32, color_a: Rgba, color_b: Rgba) {
+        let b = brush.clamp(1, 8);
+        let half = b / 2;
+        for dy in 0..b {
+            for dx in 0..b {
+                let px = x + dx - half;
+                let py = y + dy - half;
+                let c = if (px + py).rem_euclid(2) == 0 {
+                    color_a
+                } else {
+                    color_b
+                };
+                self.set(px, py, c);
+            }
+        }
+    }
+
+    /// Bote de pintura con tramado 2×2 (dithering retro) entre `color_a` y `color_b`.
+    pub fn dither_fill(&mut self, x: i32, y: i32, color_a: Rgba, color_b: Rgba) {
+        let Some(target) = self.get(x, y) else {
+            return;
+        };
+        let mut visited = vec![false; (self.width * self.height) as usize];
+        let mut stack = vec![(x, y)];
+        while let Some((px, py)) = stack.pop() {
+            let Some(idx) = self.index(px, py) else {
+                continue;
+            };
+            if visited[idx] || self.pixels[idx] != target {
+                continue;
+            }
+            visited[idx] = true;
+            let c = if (px + py).rem_euclid(2) == 0 {
+                color_a
+            } else {
+                color_b
+            };
+            self.pixels[idx] = c;
+            stack.extend([(px + 1, py), (px - 1, py), (px, py + 1), (px, py - 1)]);
+        }
+    }
+
+    /// Añade un contorno automático de 1 px alrededor de todos los píxeles opacos.
+    pub fn auto_outline(&mut self, outline_color: Rgba) {
+        if outline_color[3] == 0 {
+            return;
+        }
+        let (w, h) = (self.width, self.height);
+        let snapshot = self.pixels.clone();
+        let is_opaque = |x: i32, y: i32| -> bool {
+            x >= 0
+                && y >= 0
+                && (x as u32) < w
+                && (y as u32) < h
+                && snapshot[(y as u32 * w + x as u32) as usize][3] > 0
+        };
+        for y in 0..h as i32 {
+            for x in 0..w as i32 {
+                if is_opaque(x, y) {
+                    continue;
+                }
+                if is_opaque(x - 1, y)
+                    || is_opaque(x + 1, y)
+                    || is_opaque(x, y - 1)
+                    || is_opaque(x, y + 1)
+                {
+                    self.set(x, y, outline_color);
+                }
+            }
+        }
+    }
+
+    /// Superpone otra capa (`top`) del mismo tamaño usando mezcla alfa estándar.
+    pub fn composite_over(&mut self, top: &PixelImage) {
+        let w = self.width.min(top.width) as i32;
+        let h = self.height.min(top.height) as i32;
+        for y in 0..h {
+            for x in 0..w {
+                let Some(src) = top.get(x, y) else {
+                    continue;
+                };
+                if src[3] == 0 {
+                    continue;
+                }
+                if src[3] == 255 {
+                    self.set(x, y, src);
+                    continue;
+                }
+                let dst = self.get(x, y).unwrap_or(TRANSPARENT);
+                let sa = src[3] as f32 / 255.0;
+                let da = dst[3] as f32 / 255.0;
+                let out_a = sa + da * (1.0 - sa);
+                if out_a <= 0.0 {
+                    self.set(x, y, TRANSPARENT);
+                } else {
+                    let blend = |s: u8, d: u8| -> u8 {
+                        ((s as f32 * sa + d as f32 * da * (1.0 - sa)) / out_a)
+                            .round()
+                            .clamp(0.0, 255.0) as u8
+                    };
+                    self.set(
+                        x,
+                        y,
+                        [
+                            blend(src[0], dst[0]),
+                            blend(src[1], dst[1]),
+                            blend(src[2], dst[2]),
+                            (out_a * 255.0).round().clamp(0.0, 255.0) as u8,
+                        ],
+                    );
+                }
+            }
+        }
+    }
+
+    /// Escala entera *pixel-perfect* (vecino más cercano), ideal para pasar de 16×16 a 32×32.
+    pub fn scale_nearest(&self, factor: u32) -> Self {
+        let f = factor.max(1);
+        if f == 1 {
+            return self.clone();
+        }
+        let mut out = Self::new(self.width * f, self.height * f);
+        for y in 0..self.height as i32 {
+            for x in 0..self.width as i32 {
+                let c = self.get(x, y).unwrap_or(TRANSPARENT);
+                for dy in 0..f as i32 {
+                    for dx in 0..f as i32 {
+                        out.set(x * f as i32 + dx, y * f as i32 + dy, c);
+                    }
+                }
+            }
+        }
+        out
+    }
+
     /// Colores distintos usados en la imagen (sin el transparente), en orden de aparición.
     pub fn used_colors(&self, max: usize) -> Vec<Rgba> {
         let mut out: Vec<Rgba> = Vec::new();
@@ -289,6 +425,7 @@ mod tests {
 
     const R: Rgba = [255, 0, 0, 255];
     const B: Rgba = [0, 0, 255, 255];
+    const K: Rgba = [20, 16, 32, 255];
 
     fn count(img: &PixelImage, c: Rgba) -> usize {
         img.pixels.iter().filter(|&&p| p == c).count()
@@ -366,5 +503,37 @@ mod tests {
         assert_eq!(doubled.get(7, 1), Some(R));
         let back = doubled.remove_frame(4, 1).unwrap();
         assert_eq!(back, f);
+    }
+
+    #[test]
+    fn tramado_contorno_capas_y_escala() {
+        // Tramado 2×2 alterna exactamente color A y B en un cuadrado 4×4.
+        let mut img = PixelImage::new(4, 4);
+        img.dither_fill(0, 0, R, B);
+        assert_eq!(count(&img, R), 8);
+        assert_eq!(count(&img, B), 8);
+
+        // Contorno automático rodea un bloque 2×2 en el centro con 8 píxeles vecinos en cruz.
+        let mut box_img = PixelImage::new(6, 6);
+        box_img.rect((2, 2), (3, 3), R, true);
+        box_img.auto_outline(K);
+        assert_eq!(count(&box_img, R), 4);
+        assert_eq!(count(&box_img, K), 8);
+
+        // Composición de capas respeta transparencia.
+        let mut base = PixelImage::new(4, 4);
+        base.set(0, 0, R);
+        let mut top = PixelImage::new(4, 4);
+        top.set(1, 1, B);
+        base.composite_over(&top);
+        assert_eq!(base.get(0, 0), Some(R));
+        assert_eq!(base.get(1, 1), Some(B));
+
+        // Escala 2× pixel-perfect.
+        let scaled = base.scale_nearest(2);
+        assert_eq!((scaled.width, scaled.height), (8, 8));
+        assert_eq!(scaled.get(0, 0), Some(R));
+        assert_eq!(scaled.get(1, 1), Some(R));
+        assert_eq!(scaled.get(2, 2), Some(B));
     }
 }
