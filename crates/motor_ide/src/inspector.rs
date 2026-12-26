@@ -116,18 +116,46 @@ pub fn resolve_entity_script(root: &Path, entity: &Value) -> Option<String> {
 
 /// Lee el componente `script` de un prefab (siguiendo herencia `"prefab"`).
 pub fn resolve_prefab_script(root: &Path, prefab: &str) -> Option<String> {
+    let comps = resolve_prefab_components(root, prefab);
+    script_spec_of(&comps)
+}
+
+/// Componentes heredados de un prefab base para diferenciarlos de los propios en el Inspector.
+#[derive(Debug, Clone, Copy)]
+pub struct InheritedPrefab<'a> {
+    /// Nombre del prefab (sin `prefabs/` ni `.json`).
+    pub name: &'a str,
+    /// Mapa efectivo de componentes heredados del prefab (con su cadena de herencia resuelta).
+    pub comps: &'a Map<String, Value>,
+}
+
+/// Resuelve todos los componentes efectivos de un prefab (siguiendo su cadena `"prefab"`).
+pub fn resolve_prefab_components(root: &Path, prefab: &str) -> Map<String, Value> {
+    let mut chain: Vec<Map<String, Value>> = Vec::new();
     let mut current = prefab.to_owned();
     for _ in 0..8 {
-        let text = std::fs::read_to_string(full(root, &format!("prefabs/{current}.json"))).ok()?;
-        let val: Value = serde_json::from_str(&text).ok()?;
-        if let Some(comps) = val.get("componentes").and_then(Value::as_object)
-            && let Some(spec) = script_spec_of(comps)
-        {
-            return Some(spec);
+        let Ok(text) = std::fs::read_to_string(full(root, &format!("prefabs/{current}.json")))
+        else {
+            break;
+        };
+        let Ok(val) = serde_json::from_str::<Value>(&text) else {
+            break;
+        };
+        if let Some(comps) = val.get("componentes").and_then(Value::as_object) {
+            chain.push(comps.clone());
         }
-        current = val.get("prefab").and_then(Value::as_str)?.to_owned();
+        let Some(parent) = val.get("prefab").and_then(Value::as_str) else {
+            break;
+        };
+        current = parent.to_owned();
     }
-    None
+    let mut merged = Map::new();
+    for comps in chain.into_iter().rev() {
+        for (k, v) in comps {
+            merged.insert(k, v);
+        }
+    }
+    merged
 }
 
 /// Lee los atributos de clase públicos de `class_name` dentro de un script Python.
@@ -252,25 +280,29 @@ pub fn available_scripts(root: &Path, files: &ProjectFiles) -> Vec<String> {
 
 /// Dibuja la tarjeta visual de Script + edición de variables públicas Python
 /// y los editores visuales de componentes (`sprite`, `colisionador`, `cuerpo`,
-/// `personaje`, `etiquetas`). Devuelve `(changed, action)`.
+/// `personaje`, `etiquetas`), diferenciando claramente los heredados de un
+/// prefab frente a los personalizados en la instancia. Devuelve `(changed, action)`.
 pub fn visual_components_ui(
     ui: &mut egui::Ui,
     root: &Path,
     comps: &mut Map<String, Value>,
-    inherited_script: Option<&str>,
+    inherited: Option<InheritedPrefab<'_>>,
     suggested_stem: &str,
     files: &ProjectFiles,
     new_tag_buf: &mut String,
 ) -> (bool, Option<InspectorAction>) {
     let mut changed = false;
     let mut action = None;
+    let inherited_script = inherited.as_ref().and_then(|p| script_spec_of(p.comps));
+    let inherited_has = |key: &str| {
+        inherited
+            .as_ref()
+            .is_some_and(|p| p.comps.contains_key(key))
+    };
 
     // --- 1. Tarjeta protagonista: Script Python -----------------------------
     let own_spec = script_spec_of(comps);
-    let effective_spec = own_spec
-        .as_deref()
-        .or(inherited_script)
-        .map(str::to_owned);
+    let effective_spec = own_spec.as_deref().or(inherited_script.as_deref()).map(str::to_owned);
 
     egui::Frame::new()
         .fill(theme::editor())
@@ -299,8 +331,14 @@ pub fn visual_components_ui(
                                 theme::error()
                             }),
                     );
-                    if own_spec.is_none() {
-                        ui.label(RichText::new("(del prefab)").small().color(theme::dim()));
+                    if own_spec.is_none()
+                        && let Some(p) = &inherited
+                    {
+                        ui.label(
+                            RichText::new(format!("(del prefab «{}»)", p.name))
+                                .small()
+                                .color(theme::dim()),
+                        );
                     }
                 });
                 if !script_exists {
@@ -352,18 +390,22 @@ pub fn visual_components_ui(
                             });
                         }
                     }
-                    if own_spec.is_some()
-                        && ui
-                            .small_button(if script_exists {
-                                "Quitar"
-                            } else {
-                                "Desvincular"
-                            })
-                            .on_hover_text("Desvincula el script de este objeto")
+                    if own_spec.is_some() {
+                        let label = if !script_exists {
+                            "Desvincular"
+                        } else if inherited_script.is_some() {
+                            "Restaurar"
+                        } else {
+                            "Quitar"
+                        };
+                        if ui
+                            .small_button(label)
+                            .on_hover_text("Desvincula el script propio de este objeto")
                             .clicked()
-                    {
-                        comps.shift_remove("script");
-                        changed = true;
+                        {
+                            comps.shift_remove("script");
+                            changed = true;
+                        }
                     }
                 });
 
@@ -500,7 +542,8 @@ pub fn visual_components_ui(
     // --- 2. Sprite visual ---------------------------------------------------
     if let Some(Value::Object(sprite)) = comps.get_mut("sprite") {
         let mut remove = false;
-        component_card(ui, "Sprite (aspecto)", &mut remove, |ui| {
+        let is_override = inherited_has("sprite");
+        component_card(ui, "Sprite (aspecto)", is_override, &mut remove, |ui| {
             let mut img = sprite
                 .get("imagen")
                 .and_then(Value::as_str)
@@ -586,12 +629,34 @@ pub fn visual_components_ui(
             comps.shift_remove("sprite");
             changed = true;
         }
+    } else if let Some(p) = inherited
+        && let Some(val) = p.comps.get("sprite")
+    {
+        let (mut customize, mut edit_prefab) = (false, false);
+        inherited_component_card(
+            ui,
+            "Sprite (aspecto)",
+            p.name,
+            &summarize_component("sprite", val),
+            &mut customize,
+            &mut edit_prefab,
+        );
+        if customize {
+            comps.insert("sprite".into(), val.clone());
+            changed = true;
+        } else if edit_prefab {
+            action = Some(InspectorAction::OpenScript(format!(
+                "prefabs/{}.json",
+                p.name
+            )));
+        }
     }
 
     // --- 3. Colisionador ----------------------------------------------------
     if let Some(Value::Object(col)) = comps.get_mut("colisionador") {
         let mut remove = false;
-        component_card(ui, "Colisionador (hitbox)", &mut remove, |ui| {
+        let is_override = inherited_has("colisionador");
+        component_card(ui, "Colisionador (hitbox)", is_override, &mut remove, |ui| {
             let mut shape = col
                 .get("forma")
                 .and_then(Value::as_str)
@@ -672,6 +737,27 @@ pub fn visual_components_ui(
             comps.shift_remove("colisionador");
             changed = true;
         }
+    } else if let Some(p) = inherited
+        && let Some(val) = p.comps.get("colisionador")
+    {
+        let (mut customize, mut edit_prefab) = (false, false);
+        inherited_component_card(
+            ui,
+            "Colisionador (hitbox)",
+            p.name,
+            &summarize_component("colisionador", val),
+            &mut customize,
+            &mut edit_prefab,
+        );
+        if customize {
+            comps.insert("colisionador".into(), val.clone());
+            changed = true;
+        } else if edit_prefab {
+            action = Some(InspectorAction::OpenScript(format!(
+                "prefabs/{}.json",
+                p.name
+            )));
+        }
     }
 
     // --- 4. Física / Movimiento (cuerpo / personaje) ------------------------
@@ -684,7 +770,12 @@ pub fn visual_components_ui(
         } else {
             "Física (cuerpo rígido)"
         };
-        component_card(ui, title, &mut remove, |ui| {
+        let is_override = if has_char {
+            inherited_has("personaje")
+        } else {
+            inherited_has("cuerpo")
+        };
+        component_card(ui, title, is_override, &mut remove, |ui| {
             if let Some(Value::Object(ch)) = comps.get_mut("personaje") {
                 let mut grav = ch.get("gravedad").and_then(Value::as_f64).unwrap_or(0.0);
                 ui.horizontal(|ui| {
@@ -722,12 +813,42 @@ pub fn visual_components_ui(
             comps.shift_remove("cuerpo");
             changed = true;
         }
+    } else if let Some(p) = inherited
+        && let Some((key, title, val)) = p
+            .comps
+            .get("personaje")
+            .map(|v| ("personaje", "Movimiento (personaje)", v))
+            .or_else(|| {
+                p.comps
+                    .get("cuerpo")
+                    .map(|v| ("cuerpo", "Física (cuerpo rígido)", v))
+            })
+    {
+        let (mut customize, mut edit_prefab) = (false, false);
+        inherited_component_card(
+            ui,
+            title,
+            p.name,
+            &summarize_component(key, val),
+            &mut customize,
+            &mut edit_prefab,
+        );
+        if customize {
+            comps.insert(key.to_owned(), val.clone());
+            changed = true;
+        } else if edit_prefab {
+            action = Some(InspectorAction::OpenScript(format!(
+                "prefabs/{}.json",
+                p.name
+            )));
+        }
     }
 
     // --- 5. Etiquetas como chips --------------------------------------------
     if comps.contains_key("etiquetas") {
         let mut remove = false;
-        component_card(ui, "Etiquetas", &mut remove, |ui| {
+        let is_override = inherited_has("etiquetas");
+        component_card(ui, "Etiquetas", is_override, &mut remove, |ui| {
             let mut tags: Vec<String> = comps
                 .get("etiquetas")
                 .and_then(Value::as_array)
@@ -784,12 +905,33 @@ pub fn visual_components_ui(
             comps.shift_remove("etiquetas");
             changed = true;
         }
+    } else if let Some(p) = inherited
+        && let Some(val) = p.comps.get("etiquetas")
+    {
+        let (mut customize, mut edit_prefab) = (false, false);
+        inherited_component_card(
+            ui,
+            "Etiquetas",
+            p.name,
+            &summarize_component("etiquetas", val),
+            &mut customize,
+            &mut edit_prefab,
+        );
+        if customize {
+            comps.insert("etiquetas".into(), val.clone());
+            changed = true;
+        } else if edit_prefab {
+            action = Some(InspectorAction::OpenScript(format!(
+                "prefabs/{}.json",
+                p.name
+            )));
+        }
     }
 
     // --- 6. Botones rápidos para añadir componentes faltantes ---------------
     let missing: Vec<&str> = ["sprite", "colisionador", "personaje", "cuerpo", "etiquetas"]
         .into_iter()
-        .filter(|name| !comps.contains_key(*name))
+        .filter(|name| !comps.contains_key(*name) && !inherited_has(name))
         .collect();
 
     if !missing.is_empty() {
@@ -879,24 +1021,144 @@ pub fn default_component(name: &str) -> Value {
     }
 }
 
+/// Resumen legible en 1 línea de un componente heredado del prefab.
+pub fn summarize_component(name: &str, val: &Value) -> String {
+    match name {
+        "sprite" => {
+            if let Some(img) = val.get("imagen").and_then(Value::as_str) {
+                format!("imagen: {}", img.trim_start_matches("imagenes/"))
+            } else {
+                let shape = val.get("forma").and_then(Value::as_str).unwrap_or("caja");
+                let col = val
+                    .get("color")
+                    .and_then(Value::as_str)
+                    .unwrap_or("#ffffff");
+                format!("{shape} · color {col}")
+            }
+        }
+        "colisionador" => {
+            let shape = val.get("forma").and_then(Value::as_str).unwrap_or("caja");
+            let sensor = if val.get("sensor").and_then(Value::as_bool) == Some(true) {
+                " · sensor"
+            } else {
+                ""
+            };
+            format!("forma {shape}{sensor}")
+        }
+        "personaje" => {
+            let g = val.get("gravedad").and_then(Value::as_f64).unwrap_or(0.0);
+            format!("personaje · gravedad {g}")
+        }
+        "cuerpo" => {
+            let k = val
+                .get("tipo")
+                .and_then(Value::as_str)
+                .unwrap_or("dinamico");
+            format!("cuerpo {k}")
+        }
+        "etiquetas" => {
+            let list: Vec<&str> = val
+                .as_array()
+                .map(|a| a.iter().filter_map(Value::as_str).collect())
+                .unwrap_or_default();
+            if list.is_empty() {
+                "sin etiquetas".to_owned()
+            } else {
+                list.join(", ")
+            }
+        }
+        _ => "heredado".to_owned(),
+    }
+}
+
+fn inherited_component_card(
+    ui: &mut egui::Ui,
+    title: &str,
+    prefab_name: &str,
+    summary: &str,
+    customize: &mut bool,
+    edit_prefab: &mut bool,
+) {
+    ui.push_id(("heredado", title), |ui| {
+        egui::Frame::new()
+            .fill(theme::surface())
+            .stroke(egui::Stroke::new(1.0, theme::border().gamma_multiply(0.75)))
+            .corner_radius(7.0)
+            .inner_margin(egui::Margin::same(8))
+            .show(ui, |ui| {
+                ui.set_width(ui.available_width());
+                ui.horizontal_wrapped(|ui| {
+                    ui.label(RichText::new(title).small().strong().color(theme::dim()));
+                    ui.label(
+                        RichText::new(format!("(del prefab «{prefab_name}»)"))
+                            .small()
+                            .color(theme::cyan().gamma_multiply(0.85)),
+                    );
+                });
+                ui.label(RichText::new(summary).small().color(theme::dim()));
+                ui.add_space(3.0);
+                ui.horizontal_wrapped(|ui| {
+                    if ui
+                        .small_button("Personalizar aquí")
+                        .on_hover_text("Crea una copia local de este componente solo para esta instancia")
+                        .clicked()
+                    {
+                        *customize = true;
+                    }
+                    if ui
+                        .small_button("Editar prefab")
+                        .on_hover_text(format!("Abre prefabs/{prefab_name}.json para cambiar todas sus instancias"))
+                        .clicked()
+                    {
+                        *edit_prefab = true;
+                    }
+                });
+            });
+    });
+    ui.add_space(4.0);
+}
+
 fn component_card(
     ui: &mut egui::Ui,
     title: &str,
+    is_override: bool,
     remove: &mut bool,
     body: impl FnOnce(&mut egui::Ui),
 ) {
     ui.push_id(title, |ui| {
         egui::Frame::new()
             .fill(theme::editor())
-            .stroke(egui::Stroke::new(1.0, theme::border()))
+            .stroke(egui::Stroke::new(
+                1.0,
+                if is_override {
+                    theme::cyan().gamma_multiply(0.55)
+                } else {
+                    theme::border()
+                },
+            ))
             .corner_radius(7.0)
             .inner_margin(egui::Margin::same(8))
             .show(ui, |ui| {
                 ui.set_width(ui.available_width());
                 ui.horizontal(|ui| {
                     ui.label(RichText::new(title).small().strong());
+                    if is_override {
+                        ui.label(
+                            RichText::new("(personalizado)")
+                                .small()
+                                .color(theme::cyan()),
+                        );
+                    }
                     ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                        if ui
+                        if is_override {
+                            if ui
+                                .small_button("Restaurar")
+                                .on_hover_text("Vuelve al valor heredado del prefab")
+                                .clicked()
+                            {
+                                *remove = true;
+                            }
+                        } else if ui
                             .small_button("×")
                             .on_hover_text("Quitar componente")
                             .clicked()
@@ -996,5 +1258,41 @@ class Heroe(Script):
         let def = default_component("sprite");
         assert!(def.get("forma").is_none());
         assert!(def.get("tamano").is_some());
+    }
+
+    #[test]
+    fn resuelve_componentes_heredados_en_cadena() {
+        let dir = std::env::temp_dir().join(format!(
+            "motor_inspector_herencia_{}",
+            std::process::id()
+        ));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(dir.join("prefabs")).unwrap();
+        std::fs::write(
+            dir.join("prefabs/base.json"),
+            r#"{ "componentes": { "sprite": { "imagen": "imagenes/base.png" }, "etiquetas": ["enemigo"] } }"#,
+        )
+        .unwrap();
+        std::fs::write(
+            dir.join("prefabs/jefe.json"),
+            r#"{ "prefab": "base", "componentes": { "sprite": { "imagen": "imagenes/jefe.png" }, "colisionador": { "forma": "caja", "tamano": [24, 24] } } }"#,
+        )
+        .unwrap();
+
+        let comps = resolve_prefab_components(&dir, "jefe");
+        assert_eq!(
+            comps["sprite"]["imagen"],
+            json!("imagenes/jefe.png"),
+            "el hijo sobrescribe el sprite del padre"
+        );
+        assert_eq!(comps["etiquetas"], json!(["enemigo"]));
+        assert!(comps.contains_key("colisionador"));
+        assert_eq!(
+            summarize_component("sprite", &comps["sprite"]),
+            "imagen: jefe.png"
+        );
+        assert_eq!(summarize_component("etiquetas", &comps["etiquetas"]), "enemigo");
+
+        let _ = std::fs::remove_dir_all(&dir);
     }
 }

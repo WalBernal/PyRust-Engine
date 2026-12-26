@@ -376,6 +376,166 @@ pub fn update_references(root: &Path, from: &str, to: &str) -> usize {
     changed
 }
 
+/// Busca qué archivos del proyecto (escenas, prefabs o scripts) referencian a `rel`.
+pub fn find_references(root: &Path, rel: &str) -> Vec<String> {
+    let mut needles: Vec<String> = vec![format!("\"{rel}\""), format!("'{rel}'")];
+    if let Some(prefab) = rel
+        .strip_prefix("prefabs/")
+        .and_then(|s| s.strip_suffix(".json"))
+    {
+        needles.push(format!("\"prefab\": \"{prefab}\""));
+        needles.push(format!("\"prefab\":\"{prefab}\""));
+        needles.push(format!("spawn(\"{prefab}\""));
+        needles.push(format!("spawn('{prefab}'"));
+    }
+    if let Some(stem) = rel
+        .strip_prefix("scripts/")
+        .and_then(|s| s.strip_suffix(".py"))
+    {
+        let module = stem.replace('/', ".");
+        needles.push(format!("\"{module}."));
+        needles.push(format!("import {module}"));
+        needles.push(format!("from {module}"));
+    }
+
+    let mut files = crate::project::list(root, "", "json");
+    files.extend(crate::project::list(root, "", "py"));
+    let mut refs = Vec::new();
+    for other in files {
+        if other.starts_with('.') || other == rel {
+            continue;
+        }
+        let Ok(text) = std::fs::read_to_string(full(root, &other)) else {
+            continue;
+        };
+        if needles.iter().any(|n| text.contains(n)) {
+            refs.push(other);
+        }
+    }
+    refs.sort();
+    refs.dedup();
+    refs
+}
+
+/// Desvincula de forma segura las referencias a `rel` (script `.py`, imagen `.png`
+/// o prefab `prefabs/*.json`) en los JSON del proyecto para evitar errores fantasma.
+/// Devuelve cuántos archivos modificó.
+pub fn unlink_references(root: &Path, rel: &str) -> usize {
+    let script_prefix = rel
+        .strip_prefix("scripts/")
+        .and_then(|s| s.strip_suffix(".py"))
+        .map(|stem| format!("{}.", stem.replace('/', ".")));
+    let prefab_name = rel
+        .strip_prefix("prefabs/")
+        .and_then(|s| s.strip_suffix(".json"))
+        .map(str::to_owned);
+    let image_rel = rel.to_lowercase().ends_with(".png").then_some(rel);
+
+    if script_prefix.is_none() && prefab_name.is_none() && image_rel.is_none() {
+        return 0;
+    }
+
+    let mut changed_files = 0;
+    for other in crate::project::list(root, "", "json") {
+        if other.starts_with('.') || other == rel {
+            continue;
+        }
+        let path = full(root, &other);
+        let Ok(text) = std::fs::read_to_string(&path) else {
+            continue;
+        };
+        let Ok(mut val) = serde_json::from_str::<serde_json::Value>(&text) else {
+            continue;
+        };
+        let mut modified = false;
+
+        if let Some(root_obj) = val.as_object_mut() {
+            // 1. Caso prefab raíz (prefabs/*.json).
+            if let Some(pname) = prefab_name.as_deref()
+                && root_obj.get("prefab").and_then(serde_json::Value::as_str) == Some(pname)
+            {
+                root_obj.shift_remove("prefab");
+                modified = true;
+            }
+            if let Some(serde_json::Value::Object(comps)) = root_obj.get_mut("componentes") {
+                modified |= unlink_in_components(comps, script_prefix.as_deref(), image_rel);
+            }
+
+            // 2. Caso entidades en escenas/*.json.
+            if let Some(serde_json::Value::Array(ents)) = root_obj.get_mut("entidades") {
+                for ent in ents {
+                    let Some(eobj) = ent.as_object_mut() else {
+                        continue;
+                    };
+                    if let Some(pname) = prefab_name.as_deref()
+                        && eobj.get("prefab").and_then(serde_json::Value::as_str) == Some(pname)
+                    {
+                        eobj.shift_remove("prefab");
+                        modified = true;
+                    }
+                    if let Some(serde_json::Value::Object(comps)) = eobj.get_mut("componentes") {
+                        modified |=
+                            unlink_in_components(comps, script_prefix.as_deref(), image_rel);
+                    }
+                }
+            }
+
+            // 3. Caso leyenda del tilemap en escenas/*.json.
+            if let Some(pname) = prefab_name.as_deref()
+                && let Some(serde_json::Value::Object(tm)) = root_obj.get_mut("tilemap")
+                && let Some(serde_json::Value::Object(leyenda)) = tm.get_mut("leyenda")
+            {
+                for entry in leyenda.values_mut() {
+                    if let Some(eobj) = entry.as_object_mut()
+                        && eobj.get("prefab").and_then(serde_json::Value::as_str) == Some(pname)
+                    {
+                        eobj.shift_remove("prefab");
+                        modified = true;
+                    }
+                }
+            }
+        }
+
+        if modified {
+            let formatted = format!("{}\n", crate::json_fmt::to_pretty(&val));
+            if std::fs::write(&path, formatted).is_ok() {
+                changed_files += 1;
+            }
+        }
+    }
+    changed_files
+}
+
+fn unlink_in_components(
+    comps: &mut serde_json::Map<String, serde_json::Value>,
+    script_prefix: Option<&str>,
+    image_rel: Option<&str>,
+) -> bool {
+    let mut modified = false;
+    if let Some(prefix) = script_prefix {
+        let matches = match comps.get("script") {
+            Some(serde_json::Value::String(s)) => s.starts_with(prefix),
+            Some(serde_json::Value::Object(obj)) => obj
+                .get("clase")
+                .and_then(serde_json::Value::as_str)
+                .is_some_and(|s| s.starts_with(prefix)),
+            _ => false,
+        };
+        if matches {
+            comps.shift_remove("script");
+            modified = true;
+        }
+    }
+    if let Some(img) = image_rel
+        && let Some(serde_json::Value::Object(sprite)) = comps.get_mut("sprite")
+        && sprite.get("imagen").and_then(serde_json::Value::as_str) == Some(img)
+    {
+        crate::inspector::set_sprite_image(sprite, None);
+        modified = true;
+    }
+    modified
+}
+
 /// Mueve `rel` a la papelera del proyecto (`.papelera/`), sin borrarlo del todo.
 pub fn move_to_trash(root: &Path, rel: &str) -> Result<String, String> {
     let from = full(root, rel);
@@ -448,6 +608,60 @@ mod tests {
         assert!(msg.contains(".papelera"));
         assert!(!full(&dir, "imagenes/t.png").exists());
         assert_eq!(folder_for("Salto.WAV"), Some("sonidos"));
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn buscar_y_desvincular_referencias_al_borrar() {
+        let dir = std::env::temp_dir()
+            .join("motor_ide_pruebas")
+            .join(format!("desvincular-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        let files = [
+            ("proyecto.json", "{}"),
+            (
+                "escenas/nivel.json",
+                r#"{
+                  "entidades": [
+                    { "nombre": "hero", "posicion": [16, 16], "componentes": { "script": "jugador.Jugador", "sprite": { "imagen": "imagenes/hero.png" } } },
+                    { "prefab": "moneda", "posicion": [32, 16] }
+                  ]
+                }"#,
+            ),
+            (
+                "prefabs/moneda.json",
+                r#"{ "componentes": { "script": { "clase": "jugador.Otro", "valor": 5 }, "sprite": { "imagen": "imagenes/hero.png" } } }"#,
+            ),
+            ("scripts/jugador.py", "class Jugador: pass\n"),
+            ("imagenes/hero.png", ""),
+        ];
+        for (rel, text) in files {
+            let p = full(&dir, rel);
+            std::fs::create_dir_all(p.parent().unwrap()).unwrap();
+            std::fs::write(p, text).unwrap();
+        }
+
+        let refs = find_references(&dir, "scripts/jugador.py");
+        assert_eq!(refs, vec!["escenas/nivel.json", "prefabs/moneda.json"]);
+
+        assert_eq!(unlink_references(&dir, "scripts/jugador.py"), 2);
+        assert!(find_references(&dir, "scripts/jugador.py").is_empty());
+
+        assert_eq!(unlink_references(&dir, "imagenes/hero.png"), 2);
+        let scene: serde_json::Value =
+            serde_json::from_str(&std::fs::read_to_string(full(&dir, "escenas/nivel.json")).unwrap())
+                .unwrap();
+        let sprite = &scene["entidades"][0]["componentes"]["sprite"];
+        assert!(sprite.get("imagen").is_none());
+        assert!(sprite.get("forma").is_none());
+        assert!(sprite.get("color").is_some());
+
+        assert_eq!(unlink_references(&dir, "prefabs/moneda.json"), 1);
+        let scene: serde_json::Value =
+            serde_json::from_str(&std::fs::read_to_string(full(&dir, "escenas/nivel.json")).unwrap())
+                .unwrap();
+        assert!(scene["entidades"][1].get("prefab").is_none());
+
         let _ = std::fs::remove_dir_all(&dir);
     }
 }

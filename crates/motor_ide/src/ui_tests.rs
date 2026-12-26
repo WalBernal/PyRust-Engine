@@ -464,3 +464,121 @@ fn logo_pyrust_engine_decodifica_correctamente() {
     assert_eq!(icon.height, 128);
     assert_eq!(icon.rgba.len(), 128 * 128 * 4);
 }
+
+#[test]
+fn barra_menu_opcional_y_atajos() {
+    let dir = temp("menu_bar");
+    let root = dir.join("juego");
+    write(
+        &root,
+        "proyecto.json",
+        r#"{ "titulo": "Prueba", "escena": "escenas/principal.json" }"#,
+    );
+    write(
+        &root,
+        "escenas/principal.json",
+        r##"{ "nombre": "P", "fondo": "#101624", "entidades": [] }"##,
+    );
+    let mut h = harness(options(&dir, Some(root), Some("escenas/principal.json")));
+    h.run_steps(2);
+    // Oculta por defecto para mantener el HUD limpio.
+    assert!(h.query_by_label("Archivo").is_none());
+    // Ctrl+Shift+M activa la barra de menús clásica opcional.
+    h.key_press_modifiers(Modifiers::COMMAND | Modifiers::SHIFT, Key::M);
+    h.run_steps(2);
+    h.get_by_label("Archivo");
+    assert!(h.query_all_by_label("Escena").count() >= 2);
+    h.get_by_label("Objetos");
+    h.get_by_label("Herramientas");
+    h.get_by_label("Ayuda").click();
+    h.run_steps(2);
+    h.get_by_label("Atajos de teclado…").click();
+    h.run_steps(2);
+    h.get_by_label("Abrir o crear su script Python");
+    let _ = std::fs::remove_dir_all(dir);
+}
+
+#[test]
+fn barra_seccionada_fondos_y_historial() {
+    let dir = temp("etapa1_toolbar");
+    let root = dir.join("juego");
+    write(
+        &root,
+        "proyecto.json",
+        r#"{ "titulo": "Prueba", "escena": "escenas/principal.json" }"#,
+    );
+    write(
+        &root,
+        "escenas/principal.json",
+        r##"{ "nombre": "P", "fondo": "#101624", "entidades": [] }"##,
+    );
+    let mut h = harness(options(&dir, Some(root.clone()), Some("escenas/principal.json")));
+    h.run_steps(2);
+    // Secciones claras de la barra de herramientas + chip guía contextual.
+    h.get_by_label("ESCENARIO");
+    h.get_by_label("OBJETOS");
+    h.get_by_label("VISOR");
+    h.get_by_label("HISTORIAL");
+    h.get_by_label_contains("Paso 1:");
+
+    // Abrir Fondos y Capas y elegir preset Cielo.
+    h.get_by_label("Fondos y Capas").click();
+    h.run_steps(2);
+    h.get_by_label("Cielo").click();
+    h.run_steps(2);
+    // Cerrar popover con Escape y añadir objeto desde la barra.
+    h.key_press(Key::Escape);
+    h.run_steps(2);
+    h.get_by_label("Objeto").click();
+    h.run_steps(2);
+    h.get_by_label("objeto_1");
+
+    // Historial visible debe mostrar 2 acciones y permitir deshacer 2 pasos de 1 clic.
+    h.get_by_label("Historial (2)").click();
+    h.run_steps(2);
+    h.get_by_label("↶ 1. Colocar objeto");
+    h.get_by_label("↶ 2. Cambiar fondo").click();
+    h.run_steps(2);
+    assert!(h.query_by_label("objeto_1").is_none());
+    h.get_by_label("Historial (0)");
+    let _ = std::fs::remove_dir_all(dir);
+}
+
+#[test]
+fn herencia_prefab_personalizar_y_restaurar() {
+    let dir = temp("herencia_prefab");
+    let root = dir.join("juego");
+    write(
+        &root,
+        "proyecto.json",
+        r#"{ "titulo": "Prueba", "escena": "escenas/principal.json" }"#,
+    );
+    write(
+        &root,
+        "prefabs/limo.json",
+        r##"{ "componentes": { "sprite": { "color": "#22e58b", "tamano": [16, 16] }, "etiquetas": ["enemigo"] } }"##,
+    );
+    write(
+        &root,
+        "escenas/principal.json",
+        r##"{ "nombre": "P", "entidades": [{ "prefab": "limo", "posicion": [48, 48] }] }"##,
+    );
+    let mut h = harness(options(&dir, Some(root), Some("escenas/principal.json")));
+    h.run_steps(2);
+    h.get_by_label("prefab limo").click();
+    h.run_steps(2);
+    // Los componentes heredados aparecen marcados como «(del prefab «limo»)».
+    assert!(h.query_all_by_label("(del prefab «limo»)").count() >= 2);
+    // Personalizar el primer componente heredado (Sprite).
+    h.get_all_by_label("Personalizar aquí")
+        .next()
+        .expect("botón Personalizar aquí")
+        .click();
+    h.run_steps(2);
+    h.get_by_label("(personalizado)");
+    // Restaurar devuelve el componente al estado heredado sin dejar sobreescritura.
+    h.get_by_label("Restaurar").click();
+    h.run_steps(2);
+    assert!(h.query_by_label("(personalizado)").is_none());
+    let _ = std::fs::remove_dir_all(dir);
+}

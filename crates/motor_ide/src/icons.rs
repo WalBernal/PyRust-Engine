@@ -114,6 +114,12 @@ pub enum Icon {
     ChevronDown,
     /// Flecha arriba (expandir).
     ChevronUp,
+    /// Menú clásico (tres líneas).
+    Menu,
+    /// Capas y fondos apilados.
+    Layers,
+    /// Historial de cambios (reloj con flecha).
+    History,
 }
 
 /// Dibuja `icon` dentro de `rect`.
@@ -604,6 +610,33 @@ pub fn paint(painter: &egui::Painter, rect: Rect, icon: Icon, color: Color32) {
                 vec![p(3.5, 10.5), p(8.0, 5.5), p(12.5, 10.5)],
                 stroke,
             ));
+        }
+        Icon::Menu => {
+            shapes.push(line(p(2.5, 4.0), p(13.5, 4.0)));
+            shapes.push(line(p(2.5, 8.0), p(13.5, 8.0)));
+            shapes.push(line(p(2.5, 12.0), p(13.5, 12.0)));
+        }
+        Icon::Layers => {
+            shapes.push(outline(vec![
+                p(8.0, 2.0),
+                p(14.0, 5.5),
+                p(8.0, 9.0),
+                p(2.0, 5.5),
+            ]));
+            shapes.push(Shape::line(
+                vec![p(2.0, 8.5), p(8.0, 12.0), p(14.0, 8.5)],
+                stroke,
+            ));
+            shapes.push(Shape::line(
+                vec![p(2.0, 11.2), p(8.0, 14.5), p(14.0, 11.2)],
+                stroke,
+            ));
+        }
+        Icon::History => {
+            shapes.push(arc(p(8.0, 8.0), 5.6 * s / 16.0, -210.0, 100.0, stroke));
+            shapes.push(poly(vec![p(2.0, 5.5), p(5.5, 4.0), p(4.5, 8.0)]));
+            shapes.push(line(p(8.0, 5.0), p(8.0, 8.2)));
+            shapes.push(line(p(8.0, 8.2), p(10.6, 9.8)));
         }
     }
     painter.extend(shapes);

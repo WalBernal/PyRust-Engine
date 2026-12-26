@@ -1374,16 +1374,20 @@ impl CodeTab {
             .and_then(|c| c.as_object())
             .cloned()
             .unwrap_or_default();
-        let inherited = value
-            .get("prefab")
-            .and_then(|v| v.as_str())
-            .and_then(|base| inspector::resolve_prefab_script(root, base));
+        let inherited_name = value.get("prefab").and_then(|v| v.as_str()).map(str::to_owned);
+        let inherited_comps = inherited_name
+            .as_deref()
+            .map(|base| inspector::resolve_prefab_components(root, base));
+        let inherited = inherited_name
+            .as_deref()
+            .zip(inherited_comps.as_ref())
+            .map(|(name, comps)| inspector::InheritedPrefab { name, comps });
 
         let (changed, action) = inspector::visual_components_ui(
             ui,
             root,
             &mut comps,
-            inherited.as_deref(),
+            inherited,
             &stem,
             files,
             &mut self.new_tag_buf,

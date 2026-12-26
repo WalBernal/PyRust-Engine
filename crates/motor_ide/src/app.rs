@@ -62,6 +62,8 @@ enum Dialog {
     },
     Delete {
         rel: String,
+        refs: Vec<String>,
+        unlink: bool,
     },
     NewPrefab {
         name: String,
@@ -151,6 +153,8 @@ pub struct IdeApp {
     capture: Option<Capture>,
     /// `MOTOR_IDE_EJECUTAR`: lanzar el juego al abrir (para pruebas).
     autorun: bool,
+    /// Ventana de referencia rápida de atajos de teclado.
+    show_shortcuts: bool,
     frame: u64,
 }
 
@@ -203,6 +207,7 @@ impl IdeApp {
             allow_close: false,
             capture,
             autorun: std::env::var_os("MOTOR_IDE_EJECUTAR").is_some(),
+            show_shortcuts: false,
             frame: 0,
         };
         if let Some(root) = options.project {
@@ -1348,7 +1353,11 @@ impl Workspace {
                     .map_or_else(String::new, |s| s.to_string_lossy().into_owned());
                 self.dialog = Some(Dialog::Rename { rel, name });
             }
-            TreeAction::Delete(rel) => self.dialog = Some(Dialog::Delete { rel }),
+            TreeAction::Delete(rel) => {
+                let refs = tree::find_references(&self.root, &rel);
+                let unlink = !refs.is_empty();
+                self.dialog = Some(Dialog::Delete { rel, refs, unlink });
+            }
             TreeAction::SetStartScene(rel) => {
                 let result = set_start_scene(&self.root, &rel);
                 self.status.report(result);
@@ -1437,9 +1446,43 @@ impl Workspace {
                             .color(theme::dim()),
                     );
                 }
-                Dialog::Delete { rel } => {
+                Dialog::Delete { rel, refs, unlink } => {
                     ui.heading("Mover a la papelera");
                     ui.label(format!("¿Quitar {rel} del proyecto?"));
+                    if !refs.is_empty() {
+                        ui.add_space(4.0);
+                        egui::Frame::new()
+                            .fill(theme::warning().gamma_multiply(0.12))
+                            .stroke(egui::Stroke::new(1.0, theme::warning().gamma_multiply(0.55)))
+                            .corner_radius(6.0)
+                            .inner_margin(egui::Margin::same(8))
+                            .show(ui, |ui| {
+                                ui.label(
+                                    RichText::new(format!(
+                                        "⚠ Este archivo se usa en {} archivo(s):",
+                                        refs.len()
+                                    ))
+                                    .small()
+                                    .strong()
+                                    .color(theme::warning()),
+                                );
+                                for r in refs.iter().take(6) {
+                                    ui.label(RichText::new(format!("• {r}")).small().monospace());
+                                }
+                                if refs.len() > 6 {
+                                    ui.label(
+                                        RichText::new(format!("… y {} más", refs.len() - 6))
+                                            .small()
+                                            .color(theme::dim()),
+                                    );
+                                }
+                            });
+                        ui.add_space(4.0);
+                        ui.checkbox(
+                            unlink,
+                            "Desvincular referencias automáticamente en escenas y prefabs",
+                        );
+                    }
                     ui.label(
                         RichText::new("Se mueve a la carpeta .papelera del proyecto; de ahí lo puedes recuperar.")
                             .small()
@@ -1530,15 +1573,28 @@ impl Workspace {
                     self.dialog = Some(Dialog::Rename { rel, name });
                 }
             },
-            Dialog::Delete { rel } => {
+            Dialog::Delete { rel, unlink, .. } => {
                 let result = tree::move_to_trash(&self.root, &rel);
-                if result.is_ok() {
-                    self.code.close(&rel, true);
-                    self.sprites.close(&rel, true);
-                    self.maps.close(&rel, true);
-                    self.refresh();
+                match result {
+                    Ok(mut msg) => {
+                        self.code.close(&rel, true);
+                        self.sprites.close(&rel, true);
+                        self.maps.close(&rel, true);
+                        if unlink {
+                            let updated = tree::unlink_references(&self.root, &rel);
+                            if updated > 0 {
+                                self.maps.reload_changed(&self.root);
+                                self.code.reload_changed(&self.root);
+                                msg = format!(
+                                    "{rel} movido a .papelera y desvinculado automáticamente en {updated} archivo(s)"
+                                );
+                            }
+                        }
+                        self.refresh();
+                        self.status.ok(msg);
+                    }
+                    Err(e) => self.status.error(e),
                 }
-                self.status.report(result);
             }
             Dialog::NewPrefab { name } => match self.create_prefab(&name) {
                 Ok(msg) => self.status.ok(msg),
@@ -2178,26 +2234,32 @@ impl IdeApp {
                 ws.runner.step();
             }
         }
-        let (run, stop, save, tab, zoom_in, zoom_out, zoom_reset) = ctx.input_mut(|i| {
-            let tab = [
-                (Key::Num1, Tab::Code),
-                (Key::Num2, Tab::Sprites),
-                (Key::Num3, Tab::Maps),
-            ]
-            .into_iter()
-            .find(|(k, _)| i.consume_key(Modifiers::COMMAND, *k))
-            .map(|(_, t)| t);
-            (
-                i.consume_key(Modifiers::NONE, Key::F5),
-                i.consume_key(Modifiers::SHIFT, Key::F5),
-                i.consume_key(Modifiers::COMMAND, Key::S),
-                tab,
-                i.consume_key(Modifiers::COMMAND, Key::Plus)
-                    || i.consume_key(Modifiers::COMMAND, Key::Equals),
-                i.consume_key(Modifiers::COMMAND, Key::Minus),
-                i.consume_key(Modifiers::COMMAND, Key::Num0),
-            )
-        });
+        let (run, stop, save, tab, zoom_in, zoom_out, zoom_reset, toggle_menu) =
+            ctx.input_mut(|i| {
+                let tab = [
+                    (Key::Num1, Tab::Code),
+                    (Key::Num2, Tab::Sprites),
+                    (Key::Num3, Tab::Maps),
+                ]
+                .into_iter()
+                .find(|(k, _)| i.consume_key(Modifiers::COMMAND, *k))
+                .map(|(_, t)| t);
+                (
+                    i.consume_key(Modifiers::NONE, Key::F5),
+                    i.consume_key(Modifiers::SHIFT, Key::F5),
+                    i.consume_key(Modifiers::COMMAND, Key::S),
+                    tab,
+                    i.consume_key(Modifiers::COMMAND, Key::Plus)
+                        || i.consume_key(Modifiers::COMMAND, Key::Equals),
+                    i.consume_key(Modifiers::COMMAND, Key::Minus),
+                    i.consume_key(Modifiers::COMMAND, Key::Num0),
+                    i.consume_key(Modifiers::COMMAND | Modifiers::SHIFT, Key::M),
+                )
+            });
+        if toggle_menu {
+            self.config.menu_bar = !self.config.menu_bar;
+            self.config.save();
+        }
         if zoom_in || zoom_out || zoom_reset {
             let next = if zoom_reset {
                 15.0
@@ -2229,6 +2291,272 @@ impl IdeApp {
             ws.split_view = false;
             ws.tab = t;
         }
+    }
+
+    /// Barra de menús clásica opcional (`Ctrl+Shift+M` o botón Menú).
+    fn menu_bar(&mut self, ui: &mut egui::Ui) {
+        if !self.config.menu_bar || self.ws.is_none() {
+            return;
+        }
+        let mut go_home = false;
+        let mut toggle_menu_off = false;
+        let mut reopen_tour = false;
+        let mut open_shortcuts = false;
+        let mut change_zoom: Option<f32> = None;
+
+        egui::Panel::top("barra_menu_clasica")
+            .frame(
+                egui::Frame::new()
+                    .fill(theme::bg())
+                    .stroke(egui::Stroke::new(1.0, theme::border()))
+                    .inner_margin(egui::Margin::symmetric(10, 2)),
+            )
+            .show(ui, |ui| {
+                let Some(ws) = &mut self.ws else {
+                    return;
+                };
+                egui::MenuBar::new().ui(ui, |ui| {
+                    ui.menu_button("Archivo", |ui| {
+                        if ui.button("Volver a proyectos / Nuevo juego…").clicked() {
+                            go_home = true;
+                            ui.close();
+                        }
+                        if ui.button("Guardar todo  (Ctrl+S)").clicked() {
+                            ws.save_current();
+                            ui.close();
+                        }
+                        ui.separator();
+                        if ui.button("Ajustes del juego (proyecto.json)…").clicked() {
+                            if let Err(e) = ws.settings.open(&ws.root) {
+                                ws.status.error(e);
+                            }
+                            ui.close();
+                        }
+                        if ui.button("Exportar juego…").clicked() {
+                            ws.dialog = Some(Dialog::Export { zip: true });
+                            ui.close();
+                        }
+                    });
+                    ui.menu_button("Escena", |ui| {
+                        if ui.button("Nueva escena…").clicked() {
+                            ws.split_view = false;
+                            ws.tab = Tab::Maps;
+                            ws.maps.ask_new_scene(&ws.files);
+                            ui.close();
+                        }
+                        if ui.button("Probar escena actual").clicked() {
+                            let scene = ws.maps.current().map(str::to_owned);
+                            ws.run(scene, &self.api, self.checker.as_ref());
+                            ui.close();
+                        }
+                        ui.separator();
+                        if ui
+                            .checkbox(&mut ws.split_view, "Vista dividida (Escena + Código)")
+                            .clicked()
+                        {
+                            ui.close();
+                        }
+                    });
+                    ui.menu_button("Objetos", |ui| {
+                        if ui.button("Nuevo prefab (objeto reutilizable)…").clicked() {
+                            ws.dialog = Some(Dialog::NewPrefab {
+                                name: String::new(),
+                            });
+                            ui.close();
+                        }
+                        if ui.button("Nuevo script Python…").clicked() {
+                            ws.split_view = false;
+                            ws.tab = Tab::Code;
+                            ws.code.ask_new_script();
+                            ui.close();
+                        }
+                        if ui.button("Nuevo sprite / imagen…").clicked() {
+                            ws.split_view = false;
+                            ws.tab = Tab::Sprites;
+                            ws.sprites.ask_new_image();
+                            ui.close();
+                        }
+                        ui.separator();
+                        if ui.button("Nuevo sonido 8-bit…").clicked() {
+                            ws.audio.open_synth();
+                            ui.close();
+                        }
+                    });
+                    ui.menu_button("Herramientas", |ui| {
+                        if ui.button("Escena  (Ctrl+3)").clicked() {
+                            ws.split_view = false;
+                            ws.tab = Tab::Maps;
+                            ui.close();
+                        }
+                        if ui.button("Código  (Ctrl+1)").clicked() {
+                            ws.split_view = false;
+                            ws.tab = Tab::Code;
+                            ui.close();
+                        }
+                        if ui.button("Sprites  (Ctrl+2)").clicked() {
+                            ws.split_view = false;
+                            ws.tab = Tab::Sprites;
+                            ui.close();
+                        }
+                        ui.separator();
+                        if ui
+                            .checkbox(&mut ws.show_live, "Inspector en vivo")
+                            .clicked()
+                        {
+                            ws.runner.set_inspecting(ws.show_live);
+                            ui.close();
+                        }
+                        if ui
+                            .checkbox(&mut ws.show_perf, "Monitor de rendimiento")
+                            .clicked()
+                        {
+                            ws.runner.set_profiling(ws.show_perf);
+                            ui.close();
+                        }
+                        if ui
+                            .checkbox(&mut ws.bottom_open, "Panel inferior (Consola / Problemas)")
+                            .clicked()
+                        {
+                            ui.close();
+                        }
+                        ui.separator();
+                        if ui.button("Aumentar fuente código  (Ctrl++)").clicked() {
+                            change_zoom = Some((theme::code_size() + 1.5).clamp(11.0, 28.0));
+                            ui.close();
+                        }
+                        if ui.button("Reducir fuente código  (Ctrl+-)").clicked() {
+                            change_zoom = Some((theme::code_size() - 1.5).clamp(11.0, 28.0));
+                            ui.close();
+                        }
+                        if ui.button("Restablecer fuente  (Ctrl+0)").clicked() {
+                            change_zoom = Some(theme::CODE_SIZE);
+                            ui.close();
+                        }
+                        ui.separator();
+                        if ui.button("Ocultar barra de menús  (Ctrl+Shift+M)").clicked() {
+                            toggle_menu_off = true;
+                            ui.close();
+                        }
+                    });
+                    ui.menu_button("Pruebas", |ui| {
+                        if ui.button("Ejecutar juego  (F5)").clicked() {
+                            ws.run(None, &self.api, self.checker.as_ref());
+                            ui.close();
+                        }
+                        if ui
+                            .add_enabled(ws.runner.is_running(), egui::Button::new("Detener  (Mayús+F5)"))
+                            .clicked()
+                        {
+                            ws.runner.stop();
+                            ui.close();
+                        }
+                        if ui
+                            .add_enabled(ws.runner.is_running(), egui::Button::new("Pausa / Seguir  (F6)"))
+                            .clicked()
+                        {
+                            ws.runner.toggle_pause();
+                            ui.close();
+                        }
+                        if ui
+                            .add_enabled(ws.runner.is_paused(), egui::Button::new("Avanzar un paso  (F10)"))
+                            .clicked()
+                        {
+                            ws.runner.step();
+                            ui.close();
+                        }
+                        ui.separator();
+                        if ui.button("Revisar errores del proyecto").clicked() {
+                            let ok = ws.save_and_check(
+                                &self.api,
+                                self.checker.as_ref(),
+                                "revisar",
+                                "Revisión",
+                            );
+                            if ok {
+                                ws.status.ok("Proyecto sin errores — listo para jugar");
+                            }
+                            ws.bottom_open = true;
+                            ws.bottom_tab = BottomTab::Console;
+                            ui.close();
+                        }
+                    });
+                    ui.menu_button("Ayuda", |ui| {
+                        if ws.missions.available()
+                            && ui.button("Mostrar / ocultar Guía del proyecto").clicked()
+                        {
+                            ws.missions.open = !ws.missions.open;
+                            ui.close();
+                        }
+                        if ui.button("Ver primeros pasos").clicked() {
+                            reopen_tour = true;
+                            ui.close();
+                        }
+                        if ui.button("Atajos de teclado…").clicked() {
+                            open_shortcuts = true;
+                            ui.close();
+                        }
+                    });
+                });
+            });
+
+        if let Some(next) = change_zoom {
+            theme::set_code_size(next);
+            self.config.code_size = next;
+            self.config.save();
+        }
+        if toggle_menu_off {
+            self.config.menu_bar = false;
+            self.config.save();
+        }
+        if reopen_tour {
+            self.config.tour_done = false;
+        }
+        if open_shortcuts {
+            self.show_shortcuts = true;
+        }
+        if go_home {
+            let ctx = ui.ctx().clone();
+            self.leave(&ctx, Leave::Home);
+        }
+    }
+
+    fn shortcuts_window(&mut self, ctx: &egui::Context) {
+        if !self.show_shortcuts {
+            return;
+        }
+        let mut open = self.show_shortcuts;
+        egui::Window::new("Atajos de teclado · Py-Rust Engine")
+            .id(Id::unique("atajos_teclado"))
+            .open(&mut open)
+            .resizable(false)
+            .collapsible(false)
+            .default_width(420.0)
+            .show(ctx, |ui| {
+                egui::Grid::new("atajos_grid")
+                    .num_columns(2)
+                    .spacing([16.0, 6.0])
+                    .show(ui, |ui| {
+                        for (k, desc) in [
+                            ("F5", "Guardar todo, revisar y ejecutar el juego"),
+                            ("Mayús+F5", "Detener el juego"),
+                            ("F6 / F10", "Pausar y avanzar cuadro a cuadro"),
+                            ("F2 (en juego)", "Mostrar/ocultar hitboxes y sensores"),
+                            ("Ctrl+S", "Guardar todo (y recargar en vivo)"),
+                            ("Ctrl+1 / 2 / 3", "Cambiar entre Código, Sprites y Escena"),
+                            ("Ctrl+Shift+M", "Mostrar u ocultar la barra de menús clásica"),
+                            ("Ctrl++ / Ctrl+- / Ctrl+0", "Agrandar, reducir o restablecer letra del código"),
+                            ("V / B / R / G / E / I", "Herramientas de Escena: Mover, Pincel, Rect, Relleno, Borrar, Muestra"),
+                            ("H / C", "Gizmos de Escena: Hitboxes y encuadre de Cámara"),
+                            ("Ctrl+D / Supr", "Duplicar o quitar objeto seleccionado"),
+                            ("Doble clic en objeto", "Abrir o crear su script Python"),
+                        ] {
+                            ui.label(RichText::new(k).monospace().strong().color(theme::accent()));
+                            ui.label(desc);
+                            ui.end_row();
+                        }
+                    });
+            });
+        self.show_shortcuts = open;
     }
 
     fn top_bar(&mut self, ui: &mut egui::Ui) {
@@ -2308,10 +2636,22 @@ impl IdeApp {
                     });
 
                     ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
-                        // Cápsula derecha: utilidades del proyecto y tema.
+                        // Cápsula derecha: utilidades del proyecto, menú opcional y tema.
                         theme::pill_frame().show(ui, |ui| {
                             ui.spacing_mut().item_spacing.x = 2.0;
                             theme_toggle(ui, &mut self.config);
+                            let menu_style = if self.config.menu_bar {
+                                ButtonStyle::Selected
+                            } else {
+                                ButtonStyle::Flat
+                            };
+                            if icons::button(ui, Icon::Menu, "", menu_style)
+                                .on_hover_text("Mostrar u ocultar barra de menús clásica (Ctrl+Shift+M)")
+                                .clicked()
+                            {
+                                self.config.menu_bar = !self.config.menu_bar;
+                                self.config.save();
+                            }
                             if icons::button(ui, Icon::Settings, "", ButtonStyle::Flat)
                                 .on_hover_text("Ajustes del juego (proyecto.json)")
                                 .clicked()
@@ -2522,6 +2862,7 @@ impl eframe::App for IdeApp {
         if self.ws.is_none() {
             self.welcome(ui);
         } else {
+            self.menu_bar(ui);
             self.top_bar(ui);
             if let Some(ws) = &mut self.ws {
                 ws.status_bar(ui);
@@ -2576,6 +2917,7 @@ impl eframe::App for IdeApp {
                 ws.dropped_files(&ctx);
                 ws.status.paint_toasts(&ctx);
             }
+            self.shortcuts_window(&ctx);
             self.tour(&ctx);
         }
         self.leave_dialog(&ctx);
