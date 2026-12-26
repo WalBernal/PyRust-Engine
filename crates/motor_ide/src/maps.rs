@@ -120,6 +120,8 @@ pub struct MapTab {
     pub script_request: Option<MapScriptRequest>,
     /// Petición de abrir el diálogo «Nuevo prefab».
     pub new_prefab_request: bool,
+    /// Pide refrescar los archivos del proyecto (ej. tras crear un prefab al soltar una imagen).
+    pub refresh_needed: bool,
     /// Entidad suelta seleccionada (índice en `entidades`).
     entity: Option<usize>,
     /// Celda de leyenda con prefab seleccionada (cuando se hace clic sobre ella).
@@ -160,6 +162,7 @@ impl Default for MapTab {
             run_request: None,
             script_request: None,
             new_prefab_request: false,
+            refresh_needed: false,
             entity: None,
             legend_cell: None,
             dragging: None,
@@ -842,7 +845,33 @@ impl MapTab {
             }
         });
 
-        // --- Paleta visual arrastrable de Prefabs (siempre accesible!) ------
+        // Cuando hay una entidad seleccionada, mostrar primero Entidades + Inspector
+        // para que el alumno vea sus componentes sin hacer scroll; luego la Paleta.
+        if (self.tool == MapTool::Select || !has_tilemap) && self.entity.is_some() {
+            self.entities_panel(ui, i, root, files);
+            ui.separator();
+            ui.horizontal(|ui| {
+                ui.label(
+                    RichText::new("PALETA DE OBJETOS")
+                        .small()
+                        .strong()
+                        .color(theme::dim()),
+                );
+                ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                    if ui
+                        .small_button("+ Nuevo")
+                        .on_hover_text("Crea un nuevo prefab reutilizable")
+                        .clicked()
+                    {
+                        self.new_prefab_request = true;
+                    }
+                });
+            });
+            self.prefab_palette_grid(ui, &ctx, i, root, files, status);
+            return;
+        }
+
+        // --- Paleta visual arrastrable de Prefabs y Sprites -----------------
         ui.separator();
         ui.horizontal(|ui| {
             ui.label(
@@ -850,7 +879,8 @@ impl MapTab {
                     .small()
                     .strong()
                     .color(theme::dim()),
-            );
+            )
+            .on_hover_text("Arrastra o haz clic en cualquier prefab o sprite para colocarlo");
             ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
                 if ui
                     .small_button("+ Nuevo")
@@ -861,12 +891,7 @@ impl MapTab {
                 }
             });
         });
-        ui.label(
-            RichText::new("Arrastra cualquier objeto directamente al mapa (doble clic en el mapa → editar su Python).")
-                .small()
-                .color(theme::dim()),
-        );
-        self.prefab_palette_grid(ui, &ctx, root, files);
+        self.prefab_palette_grid(ui, &ctx, i, root, files, status);
 
         if self.tool == MapTool::Select || !has_tilemap {
             self.entities_panel(ui, i, root, files);
@@ -1002,75 +1027,169 @@ impl MapTab {
         d.history.record(before, &d.doc);
     }
 
-    /// Cuadrícula visual de Prefabs arrastrables al lienzo del mapa.
+    /// Cuadrícula visual de Prefabs y Sprites arrastrables (o 1 clic para colocar) al lienzo.
     fn prefab_palette_grid(
         &mut self,
         ui: &mut egui::Ui,
         ctx: &egui::Context,
+        i: usize,
         root: &Path,
         files: &ProjectFiles,
+        status: &mut Status,
     ) {
-        if files.prefabs.is_empty() {
+        if files.prefabs.is_empty() && files.images.is_empty() {
             ui.label(
-                RichText::new("Sin prefabs todavía. Crea uno o arrastra una imagen .png al mapa.")
+                RichText::new("Sin prefabs ni sprites todavía. Crea uno o dibuja en Sprites.")
                     .small()
                     .color(theme::dim()),
             );
             return;
         }
-        ui.horizontal_wrapped(|ui| {
-            ui.spacing_mut().item_spacing = vec2(6.0, 6.0);
-            for prefab in &files.prefabs {
-                let look = self.look(root, prefab);
-                let (rect, response) =
-                    ui.allocate_exact_size(vec2(78.0, 64.0), Sense::click_and_drag());
-                let hov = ui.ctx().animate_bool_with_time(
-                    response.id.with("pcard"),
-                    response.hovered(),
-                    0.12,
-                );
-                let painter = ui.painter();
-                painter.rect_filled(rect, CornerRadius::same(7), theme::editor());
-                let stroke_c = if hov > 0.05 {
-                    theme::accent().gamma_multiply(0.4 + 0.6 * hov)
-                } else {
-                    theme::border()
-                };
-                painter.rect_stroke(
-                    rect,
-                    CornerRadius::same(7),
-                    Stroke::new(1.0 + hov * 0.5, stroke_c),
-                    egui::StrokeKind::Inside,
-                );
-                let icon_box = Rect::from_center_size(
-                    pos2(rect.center().x, rect.top() + 24.0),
-                    vec2(34.0, 34.0),
-                );
-                self.paint_look(painter, ctx, root, icon_box, look, "P", Color32::WHITE);
-                let short = if prefab.chars().count() > 10 {
-                    format!("{}…", prefab.chars().take(9).collect::<String>())
-                } else {
-                    prefab.clone()
-                };
-                painter.text(
-                    pos2(rect.center().x, rect.bottom() - 10.0),
-                    Align2::CENTER_CENTER,
-                    short,
-                    FontId::proportional(11.5),
-                    theme::text(),
-                );
-                let payload = DragPayload::Prefab(prefab.clone());
-                if response.drag_started() {
-                    egui::DragAndDrop::set_payload(ctx, payload.clone());
+        let mut click_place: Option<DragPayload> = None;
+        if !files.prefabs.is_empty() {
+            ui.horizontal_wrapped(|ui| {
+                ui.spacing_mut().item_spacing = vec2(6.0, 6.0);
+                for prefab in &files.prefabs {
+                    let look = self.look(root, prefab);
+                    let (rect, response) =
+                        ui.allocate_exact_size(vec2(78.0, 64.0), Sense::click_and_drag());
+                    let hov = ui.ctx().animate_bool_with_time(
+                        response.id.with("pcard"),
+                        response.hovered(),
+                        0.12,
+                    );
+                    let painter = ui.painter();
+                    painter.rect_filled(rect, CornerRadius::same(7), theme::editor());
+                    let stroke_c = if hov > 0.05 {
+                        theme::accent().gamma_multiply(0.4 + 0.6 * hov)
+                    } else {
+                        theme::border()
+                    };
+                    painter.rect_stroke(
+                        rect,
+                        CornerRadius::same(7),
+                        Stroke::new(1.0 + hov * 0.5, stroke_c),
+                        egui::StrokeKind::Inside,
+                    );
+                    let icon_box = Rect::from_center_size(
+                        pos2(rect.center().x, rect.top() + 24.0),
+                        vec2(34.0, 34.0),
+                    );
+                    self.paint_look(painter, ctx, root, icon_box, look, "P", Color32::WHITE);
+                    let short = if prefab.chars().count() > 10 {
+                        format!("{}…", prefab.chars().take(9).collect::<String>())
+                    } else {
+                        prefab.clone()
+                    };
+                    painter.text(
+                        pos2(rect.center().x, rect.bottom() - 10.0),
+                        Align2::CENTER_CENTER,
+                        short,
+                        FontId::proportional(11.5),
+                        theme::text(),
+                    );
+                    let payload = DragPayload::Prefab(prefab.clone());
+                    if response.drag_started() {
+                        egui::DragAndDrop::set_payload(ctx, payload.clone());
+                    }
+                    if response.dragged() {
+                        crate::dnd::paint_drag_pill(ctx, &payload);
+                    }
+                    if response.clicked() {
+                        click_place = Some(payload);
+                    }
+                    response
+                        .on_hover_cursor(egui::CursorIcon::Grab)
+                        .on_hover_text(format!(
+                            "Prefab «{prefab}»: arrastra al mapa o haz clic para colocar en el centro"
+                        ));
                 }
-                if response.dragged() {
-                    crate::dnd::paint_drag_pill(ctx, &payload);
+            });
+        }
+
+        // Sprites (.png) del proyecto listos para arrastrar o colocar con 1 clic.
+        if !files.images.is_empty() {
+            ui.add_space(4.0);
+            ui.label(
+                RichText::new("SPRITES (imágenes)")
+                    .small()
+                    .strong()
+                    .color(theme::dim()),
+            );
+            ui.horizontal_wrapped(|ui| {
+                ui.spacing_mut().item_spacing = vec2(6.0, 6.0);
+                for img in &files.images {
+                    let look = PrefabLook::Image {
+                        image: img.clone(),
+                        frame: project::frame_size_for(root, img),
+                    };
+                    let (rect, response) =
+                        ui.allocate_exact_size(vec2(78.0, 64.0), Sense::click_and_drag());
+                    let hov = ui.ctx().animate_bool_with_time(
+                        response.id.with("icard"),
+                        response.hovered(),
+                        0.12,
+                    );
+                    let painter = ui.painter();
+                    painter.rect_filled(rect, CornerRadius::same(7), theme::editor());
+                    let stroke_c = if hov > 0.05 {
+                        theme::violet().gamma_multiply(0.5 + 0.5 * hov)
+                    } else {
+                        theme::border()
+                    };
+                    painter.rect_stroke(
+                        rect,
+                        CornerRadius::same(7),
+                        Stroke::new(1.0 + hov * 0.5, stroke_c),
+                        egui::StrokeKind::Inside,
+                    );
+                    let icon_box = Rect::from_center_size(
+                        pos2(rect.center().x, rect.top() + 24.0),
+                        vec2(34.0, 34.0),
+                    );
+                    self.paint_look(painter, ctx, root, icon_box, look, "I", Color32::WHITE);
+                    let stem = Path::new(img)
+                        .file_stem()
+                        .map_or_else(|| img.clone(), |s| s.to_string_lossy().into_owned());
+                    let short = if stem.chars().count() > 10 {
+                        format!("{}…", stem.chars().take(9).collect::<String>())
+                    } else {
+                        stem
+                    };
+                    painter.text(
+                        pos2(rect.center().x, rect.bottom() - 10.0),
+                        Align2::CENTER_CENTER,
+                        short,
+                        FontId::proportional(11.5),
+                        theme::text(),
+                    );
+                    let payload = DragPayload::Image(img.clone());
+                    if response.drag_started() {
+                        egui::DragAndDrop::set_payload(ctx, payload.clone());
+                    }
+                    if response.dragged() {
+                        crate::dnd::paint_drag_pill(ctx, &payload);
+                    }
+                    if response.clicked() {
+                        click_place = Some(payload);
+                    }
+                    response
+                        .on_hover_cursor(egui::CursorIcon::Grab)
+                        .on_hover_text(format!(
+                            "Sprite «{img}»: arrastra al mapa o haz clic para colocarlo en la escena"
+                        ));
                 }
-                response
-                    .on_hover_cursor(egui::CursorIcon::Grab)
-                    .on_hover_text(format!("Arrastra «{prefab}» al mapa para colocarlo"));
-            }
-        });
+            });
+        }
+
+        if let Some(payload) = click_place {
+            let d = &self.docs[i];
+            let center = [
+                (d.doc.width() as f32 * d.doc.world_tile() / 2.0).round(),
+                (d.doc.height() as f32 * d.doc.world_tile() / 2.0).round(),
+            ];
+            self.handle_canvas_drop(i, root, &payload, center, status);
+        }
     }
 
     /// Hoja de tiles para elegir uno. Devuelve el índice pulsado.
@@ -1257,17 +1376,14 @@ impl MapTab {
                 );
             }
             PrefabLook::Nothing => {
-                painter.circle_filled(
-                    rect.center(),
-                    rect.width() * 0.35,
-                    theme::accent().gamma_multiply(0.8 * tint.a() as f32 / 255.0),
-                );
+                let c = theme::dim().gamma_multiply(0.85 * tint.a() as f32 / 255.0);
+                painter.circle_stroke(rect.center(), rect.width() * 0.34, Stroke::new(1.5, c));
                 painter.text(
                     rect.center(),
                     Align2::CENTER_CENTER,
                     mark,
-                    FontId::monospace(rect.height() * 0.5),
-                    Color32::BLACK,
+                    FontId::monospace(rect.height() * 0.45),
+                    c,
                 );
             }
         }
@@ -1574,11 +1690,17 @@ impl MapTab {
                         payload.as_ref(),
                         DragPayload::Prefab(_) | DragPayload::Image(_)
                     )
-                    && let Some(pointer) = ctx.pointer_interact_pos()
-                    && rect.contains(pointer)
+                    && let Some(pointer) = ctx
+                        .pointer_latest_pos()
+                        .or_else(|| ctx.pointer_interact_pos())
+                    && outer.contains(pointer)
                 {
+                    let clamped_ptr = pos2(
+                        pointer.x.clamp(rect.left() + cell.x * 0.5, (rect.right() - cell.x * 0.5).max(rect.left())),
+                        pointer.y.clamp(rect.top() + cell.y * 0.5, (rect.bottom() - cell.y * 0.5).max(rect.top())),
+                    );
                     let snap = !ui.input(|inp| inp.modifiers.alt);
-                    let mut world = to_world(pointer);
+                    let mut world = to_world(clamped_ptr);
                     if snap {
                         world = world.map(|v| (v / wt).floor() * wt + wt * 0.5);
                     }
@@ -1976,6 +2098,7 @@ impl MapTab {
                     let _ = std::fs::write(&prefab_path, json_fmt::to_pretty(&val));
                     self.looks.remove(&name);
                     self.prefab_json_cache.remove(&name);
+                    self.refresh_needed = true;
                 }
                 name
             }
@@ -2156,16 +2279,39 @@ impl MapTab {
     /// Lista de entidades e Inspector Visual (sin JSON obligatorio).
     fn entities_panel(&mut self, ui: &mut egui::Ui, i: usize, root: &Path, files: &ProjectFiles) {
         ui.separator();
-        ui.heading("Entidades");
-        ui.label(
-            RichText::new(
-                "Arrastra para mover (Ctrl: ajustar a celda) · Doble clic: código · Ctrl+D: duplicar · Supr: quitar.",
-            )
-            .small()
-            .color(theme::dim()),
-        );
         let d = &mut self.docs[i];
         let before = d.doc.clone();
+        let center = [
+            (d.doc.width() as f32 * d.doc.world_tile() / 2.0).round(),
+            (d.doc.height() as f32 * d.doc.world_tile() / 2.0).round(),
+        ];
+        ui.horizontal(|ui| {
+            ui.label(RichText::new("ENTIDADES").small().strong().color(theme::dim()))
+                .on_hover_text(
+                    "Arrastra en el mapa para mover (Ctrl: ajustar a celda) · Doble clic: código · Ctrl+D: duplicar · Supr: quitar",
+                );
+            ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                ui.menu_button("+ Añadir entidad", |ui| {
+                    for p in &files.prefabs {
+                        if ui.button(format!("Prefab {p}")).clicked() {
+                            self.entity =
+                                Some(d.doc.add_entity(json!({ "prefab": p, "posicion": center })));
+                            self.legend_cell = None;
+                            ui.close();
+                        }
+                    }
+                    ui.separator();
+                    if ui.button("Vacía (solo un script, sin posición)").clicked() {
+                        self.entity = Some(
+                            d.doc
+                                .add_entity(json!({ "nombre": "nueva", "componentes": {} })),
+                        );
+                        self.legend_cell = None;
+                        ui.close();
+                    }
+                });
+            });
+        });
         let count = d.doc.entities().len();
         if self.entity.is_some_and(|k| k >= count) {
             self.entity = None;
@@ -2187,29 +2333,6 @@ impl MapTab {
                 self.legend_cell = None;
             }
         }
-        let center = [
-            (d.doc.width() as f32 * d.doc.world_tile() / 2.0).round(),
-            (d.doc.height() as f32 * d.doc.world_tile() / 2.0).round(),
-        ];
-        ui.menu_button("+ Añadir entidad", |ui| {
-            for p in &files.prefabs {
-                if ui.button(format!("Prefab {p}")).clicked() {
-                    self.entity =
-                        Some(d.doc.add_entity(json!({ "prefab": p, "posicion": center })));
-                    self.legend_cell = None;
-                    ui.close();
-                }
-            }
-            ui.separator();
-            if ui.button("Vacía (solo un script, sin posición)").clicked() {
-                self.entity = Some(
-                    d.doc
-                        .add_entity(json!({ "nombre": "nueva", "componentes": {} })),
-                );
-                self.legend_cell = None;
-                ui.close();
-            }
-        });
 
         // Inspección rápida de una entidad nacida de la leyenda del tilemap.
         if self.entity.is_none()

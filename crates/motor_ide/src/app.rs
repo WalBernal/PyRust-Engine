@@ -232,9 +232,9 @@ impl IdeApp {
         }
         let ws = Workspace::new(ctx, root, open, &self.motor_exe, &self.api, &self.checker);
         ctx.send_viewport_cmd(egui::ViewportCommand::Title(if ws.files.title.is_empty() {
-            "Motor IDE".to_owned()
+            "Py-Rust Engine".to_owned()
         } else {
-            format!("{} — Motor IDE", ws.files.title)
+            format!("{} — Py-Rust Engine", ws.files.title)
         }));
         self.config.add_recent(&ws.root);
         self.ws = Some(ws);
@@ -244,7 +244,7 @@ impl IdeApp {
         if let Some(mut ws) = self.ws.take() {
             ws.runner.stop();
         }
-        ctx.send_viewport_cmd(egui::ViewportCommand::Title("Motor IDE".to_owned()));
+        ctx.send_viewport_cmd(egui::ViewportCommand::Title("Py-Rust Engine".to_owned()));
     }
 
     fn create_project(&mut self, ctx: &egui::Context) {
@@ -319,19 +319,19 @@ impl IdeApp {
 
                 ui.add_space((ui.available_height() * 0.08).min(64.0));
                 ui.vertical_centered(|ui| {
+                    let _ = icons::paint_logo(ui, 68.0);
+                    ui.add_space(4.0);
                     ui.horizontal(|ui| {
-                        let w = 360.0;
+                        let w = 310.0;
                         ui.add_space(((ui.available_width() - w) / 2.0).max(0.0));
-                        let _ = icons::brand_badge(ui);
-                        ui.add_space(4.0);
                         ui.label(
-                            RichText::new("MOTOR")
+                            RichText::new("Py-Rust")
                                 .size(34.0)
                                 .strong()
-                                .color(theme::text()),
+                                .color(theme::amber()),
                         );
                         ui.label(
-                            RichText::new("STUDIO")
+                            RichText::new("Engine")
                                 .size(34.0)
                                 .strong()
                                 .color(theme::accent()),
@@ -340,7 +340,7 @@ impl IdeApp {
                     ui.add_space(4.0);
                     theme::pill_frame().show(ui, |ui| {
                         ui.label(
-                            RichText::new("MOTOR RUST  ·  PYTHON EN VIVO  ·  DRAG & DROP 2D")
+                            RichText::new("MOTOR RUST 2D  ·  PYTHON EN VIVO  ·  DRAG & DROP")
                                 .small()
                                 .strong()
                                 .color(theme::accent()),
@@ -973,6 +973,10 @@ impl Workspace {
                     Err(e) => self.status.error(e),
                 },
             }
+        }
+        if self.maps.refresh_needed {
+            self.maps.refresh_needed = false;
+            self.refresh();
         }
         if self.maps.new_prefab_request {
             self.maps.new_prefab_request = false;
@@ -2268,10 +2272,10 @@ impl IdeApp {
                             .color(theme::text()),
                         );
                         ui.label(
-                            RichText::new("MOTOR STUDIO")
+                            RichText::new("PY-RUST ENGINE")
                                 .size(9.5)
                                 .strong()
-                                .color(theme::accent().gamma_multiply(0.8)),
+                                .color(theme::accent().gamma_multiply(0.85)),
                         );
                     });
                     ui.add_space(12.0);

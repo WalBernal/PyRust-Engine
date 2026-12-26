@@ -285,29 +285,80 @@ pub fn visual_components_ui(
             });
             ui.add_space(3.0);
             if let Some(spec) = &effective_spec {
+                let script_rel = script_spec_to_rel(spec);
+                let script_exists = script_rel
+                    .as_deref()
+                    .is_some_and(|r| full(root, r).is_file());
                 ui.horizontal(|ui| {
-                    ui.label(RichText::new(spec).monospace().color(theme::accent()));
+                    ui.label(
+                        RichText::new(spec)
+                            .monospace()
+                            .color(if script_exists {
+                                theme::accent()
+                            } else {
+                                theme::error()
+                            }),
+                    );
                     if own_spec.is_none() {
                         ui.label(RichText::new("(del prefab)").small().color(theme::dim()));
                     }
                 });
+                if !script_exists {
+                    let missing_rel = script_rel.as_deref().unwrap_or(spec.as_str());
+                    ui.add_space(3.0);
+                    ui.label(
+                        RichText::new(format!(
+                            "⚠ El archivo «{missing_rel}» fue eliminado. Causará error al ejecutar (F5)."
+                        ))
+                        .small()
+                        .color(theme::error()),
+                    );
+                }
                 ui.add_space(4.0);
                 ui.horizontal_wrapped(|ui| {
-                    if let Some(rel) = script_spec_to_rel(spec)
-                        && icons::button(
+                    if script_exists {
+                        if let Some(rel) = script_rel
+                            && icons::button(
+                                ui,
+                                Icon::Code,
+                                "Editar código",
+                                ButtonStyle::Primary(theme::accent()),
+                            )
+                            .on_hover_text(format!("Abre {rel} (también doble clic en el mapa)"))
+                            .clicked()
+                        {
+                            action = Some(InspectorAction::OpenScript(rel));
+                        }
+                    } else {
+                        let stem = spec
+                            .split('.')
+                            .next()
+                            .filter(|s| !s.is_empty())
+                            .unwrap_or(suggested_stem)
+                            .to_owned();
+                        let kind = infer_template_kind(comps);
+                        if icons::button(
                             ui,
-                            Icon::Code,
-                            "Editar código",
-                            ButtonStyle::Primary(theme::accent()),
+                            Icon::Plus,
+                            "Recrear script",
+                            ButtonStyle::Primary(theme::ok()),
                         )
-                        .on_hover_text(format!("Abre {rel} (también doble clic en el mapa)"))
+                        .on_hover_text("Vuelve a crear el archivo .py faltante y lo abre")
                         .clicked()
-                    {
-                        action = Some(InspectorAction::OpenScript(rel));
+                        {
+                            action = Some(InspectorAction::CreateScript {
+                                stem,
+                                template_kind: kind,
+                            });
+                        }
                     }
                     if own_spec.is_some()
                         && ui
-                            .small_button("Quitar")
+                            .small_button(if script_exists {
+                                "Quitar"
+                            } else {
+                                "Desvincular"
+                            })
                             .on_hover_text("Desvincula el script de este objeto")
                             .clicked()
                     {
@@ -402,18 +453,7 @@ pub fn visual_components_ui(
                         .color(theme::dim()),
                 );
                 ui.add_space(4.0);
-                let kind = if comps.contains_key("personaje") {
-                    ScriptTemplateKind::Character
-                } else if comps
-                    .get("colisionador")
-                    .and_then(|c| c.get("sensor"))
-                    .and_then(Value::as_bool)
-                    == Some(true)
-                {
-                    ScriptTemplateKind::Sensor
-                } else {
-                    ScriptTemplateKind::Generic
-                };
+                let kind = infer_template_kind(comps);
                 if icons::button(
                     ui,
                     Icon::Plus,
@@ -488,17 +528,35 @@ pub fn visual_components_ui(
                     });
             });
             if img != prev_img {
-                if img.is_empty() {
-                    sprite.shift_remove("imagen");
-                    sprite.shift_remove("cuadro");
-                } else {
-                    sprite.insert("imagen".into(), json!(img));
-                }
+                set_sprite_image(sprite, (!img.is_empty()).then_some(img.as_str()));
                 changed = true;
             }
 
+            if img.is_empty() {
+                let mut shape = sprite
+                    .get("forma")
+                    .and_then(Value::as_str)
+                    .unwrap_or("caja")
+                    .to_owned();
+                let prev_shape = shape.clone();
+                ui.horizontal(|ui| {
+                    ui.label("Forma:");
+                    egui::ComboBox::from_id_salt("vis_sprite_shape")
+                        .selected_text(&shape)
+                        .width(100.0)
+                        .show_ui(ui, |ui| {
+                            ui.selectable_value(&mut shape, "caja".to_owned(), "caja");
+                            ui.selectable_value(&mut shape, "circulo".to_owned(), "circulo");
+                        });
+                });
+                if shape != prev_shape {
+                    set_sprite_shape(sprite, &shape);
+                    changed = true;
+                }
+            }
+
             ui.horizontal(|ui| {
-                ui.label("Color:");
+                ui.label(if img.is_empty() { "Color:" } else { "Tinte:" });
                 let hex = sprite
                     .get("color")
                     .and_then(Value::as_str)
@@ -729,29 +787,17 @@ pub fn visual_components_ui(
     }
 
     // --- 6. Botones rápidos para añadir componentes faltantes ---------------
-    let missing: Vec<(&str, Value)> = [
-        (
-            "sprite",
-            json!({ "forma": "caja", "tamano": [16, 16], "color": "#5cc15a" }),
-        ),
-        (
-            "colisionador",
-            json!({ "forma": "caja", "tamano": [16, 16] }),
-        ),
-        ("personaje", json!({})),
-        ("cuerpo", json!({ "tipo": "dinamico" })),
-        ("etiquetas", json!(["objeto"])),
-    ]
-    .into_iter()
-    .filter(|(name, _)| !comps.contains_key(*name))
-    .collect();
+    let missing: Vec<&str> = ["sprite", "colisionador", "personaje", "cuerpo", "etiquetas"]
+        .into_iter()
+        .filter(|name| !comps.contains_key(*name))
+        .collect();
 
     if !missing.is_empty() {
         ui.horizontal_wrapped(|ui| {
             ui.label(RichText::new("Añadir:").small().color(theme::dim()));
-            for (name, val) in missing {
+            for name in missing {
                 if ui.small_button(format!("+ {name}")).clicked() {
-                    comps.insert(name.to_owned(), val);
+                    comps.insert(name.to_owned(), default_component(name));
                     changed = true;
                 }
             }
@@ -761,32 +807,107 @@ pub fn visual_components_ui(
     (changed, action)
 }
 
+/// Cambia la imagen de un componente `sprite` manteniendo siempre un JSON válido:
+/// al usar `imagen` elimina `forma` (evitando el error «usa 'imagen' o 'forma', no las dos»)
+/// y limpia tintes/tamaños por defecto; al volver a color sólido garantiza `tamano` y `color`.
+pub fn set_sprite_image(sprite: &mut Map<String, Value>, image: Option<&str>) {
+    match image.filter(|s| !s.is_empty()) {
+        Some(img) => {
+            sprite.insert("imagen".into(), json!(img));
+            sprite.shift_remove("forma");
+            // Si tenía uno de los colores de marcador por defecto, quitar el tinte para ver el PNG tal cual.
+            if let Some(c) = sprite.get("color").and_then(Value::as_str)
+                && matches!(
+                    c.to_lowercase().as_str(),
+                    "#5cc15a" | "#38e6ff" | "#22e58b"
+                )
+            {
+                sprite.shift_remove("color");
+            }
+            if sprite.get("tamano") == Some(&json!([16, 16])) {
+                sprite.shift_remove("tamano");
+            }
+        }
+        None => {
+            sprite.shift_remove("imagen");
+            sprite.shift_remove("cuadro");
+            sprite.entry("tamano").or_insert_with(|| json!([16, 16]));
+            sprite.entry("color").or_insert_with(|| json!("#38e6ff"));
+        }
+    }
+}
+
+/// Cambia la forma de un `sprite` de color sólido (`"caja"` o `"circulo"`),
+/// asegurando que no queden claves incompatibles de imagen.
+pub fn set_sprite_shape(sprite: &mut Map<String, Value>, shape: &str) {
+    sprite.shift_remove("imagen");
+    sprite.shift_remove("cuadro");
+    if shape == "caja" {
+        sprite.shift_remove("forma");
+    } else {
+        sprite.insert("forma".into(), json!(shape));
+    }
+    sprite.entry("tamano").or_insert_with(|| json!([16, 16]));
+    sprite.entry("color").or_insert_with(|| json!("#38e6ff"));
+}
+
+fn infer_template_kind(comps: &Map<String, Value>) -> ScriptTemplateKind {
+    if comps.contains_key("personaje") {
+        ScriptTemplateKind::Character
+    } else if comps
+        .get("colisionador")
+        .and_then(|c| c.get("sensor"))
+        .and_then(Value::as_bool)
+        == Some(true)
+    {
+        ScriptTemplateKind::Sensor
+    } else {
+        ScriptTemplateKind::Generic
+    }
+}
+
+/// Valor inicial seguro para cada componente añadido desde el Inspector visual.
+pub fn default_component(name: &str) -> Value {
+    match name {
+        // Sin clave "forma" redundante: motor_scene usa "caja" por defecto y evita conflictos al elegir imagen.
+        "sprite" => json!({ "tamano": [16, 16], "color": "#38e6ff" }),
+        "colisionador" => json!({ "forma": "caja", "tamano": [16, 16] }),
+        "personaje" => json!({}),
+        "cuerpo" => json!({ "tipo": "dinamico" }),
+        "etiquetas" => json!(["objeto"]),
+        _ => json!({}),
+    }
+}
+
 fn component_card(
     ui: &mut egui::Ui,
     title: &str,
     remove: &mut bool,
     body: impl FnOnce(&mut egui::Ui),
 ) {
-    egui::Frame::new()
-        .fill(theme::editor())
-        .corner_radius(6.0)
-        .inner_margin(egui::Margin::same(7))
-        .show(ui, |ui| {
-            ui.set_width(ui.available_width());
-            ui.horizontal(|ui| {
-                ui.label(RichText::new(title).small().strong());
-                ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                    if ui
-                        .small_button("×")
-                        .on_hover_text("Quitar componente")
-                        .clicked()
-                    {
-                        *remove = true;
-                    }
+    ui.push_id(title, |ui| {
+        egui::Frame::new()
+            .fill(theme::editor())
+            .stroke(egui::Stroke::new(1.0, theme::border()))
+            .corner_radius(7.0)
+            .inner_margin(egui::Margin::same(8))
+            .show(ui, |ui| {
+                ui.set_width(ui.available_width());
+                ui.horizontal(|ui| {
+                    ui.label(RichText::new(title).small().strong());
+                    ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                        if ui
+                            .small_button("×")
+                            .on_hover_text("Quitar componente")
+                            .clicked()
+                        {
+                            *remove = true;
+                        }
+                    });
                 });
+                body(ui);
             });
-            body(ui);
-        });
+    });
     ui.add_space(4.0);
 }
 
@@ -844,5 +965,36 @@ class Heroe(Script):
             comps["script"],
             json!({ "clase": "heroe.Heroe", "velocidad": 120.0 })
         );
+    }
+
+    #[test]
+    fn sprite_imagen_quita_forma_y_evita_conflicto() {
+        // Caso reportado: sprite creado con forma + color y luego se le asigna imagen.
+        let mut sprite: Map<String, Value> = serde_json::from_value(json!({
+            "forma": "caja",
+            "tamano": [16, 16],
+            "color": "#5cc15a"
+        }))
+        .unwrap();
+        set_sprite_image(&mut sprite, Some("imagenes/heroe.png"));
+        assert_eq!(sprite.get("imagen"), Some(&json!("imagenes/heroe.png")));
+        assert!(sprite.get("forma").is_none(), "no debe quedar 'forma' con 'imagen'");
+        assert!(sprite.get("color").is_none(), "debe quitar el color de marcador");
+
+        // Al volver a color sólido, quita imagen y garantiza tamaño/color válidos.
+        set_sprite_image(&mut sprite, None);
+        assert!(sprite.get("imagen").is_none());
+        assert!(sprite.get("tamano").is_some());
+        assert!(sprite.get("color").is_some());
+
+        // Forma círculo limpia imagen y pone forma.
+        set_sprite_shape(&mut sprite, "circulo");
+        assert_eq!(sprite.get("forma"), Some(&json!("circulo")));
+        assert!(sprite.get("imagen").is_none());
+
+        // Componente sprite por defecto no incluye clave 'forma' redundante.
+        let def = default_component("sprite");
+        assert!(def.get("forma").is_none());
+        assert!(def.get("tamano").is_some());
     }
 }

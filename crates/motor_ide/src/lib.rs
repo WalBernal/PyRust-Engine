@@ -95,7 +95,8 @@ pub fn run_ide(mut options: IdeOptions) -> Result<(), String> {
     }
     let native = eframe::NativeOptions {
         viewport: eframe::egui::ViewportBuilder::default()
-            .with_title("Motor IDE")
+            .with_title("Py-Rust Engine")
+            .with_icon(icons::window_icon())
             .with_inner_size([1440.0, 900.0])
             .with_min_inner_size([960.0, 600.0]),
         // Las capturas de prueba siempre salen con el mismo tamaño.
@@ -103,7 +104,7 @@ pub fn run_ide(mut options: IdeOptions) -> Result<(), String> {
         ..Default::default()
     };
     eframe::run_native(
-        "Motor IDE",
+        "Py-Rust Engine",
         native,
         Box::new(move |cc| Ok(Box::new(app::IdeApp::new(cc, options)))),
     )

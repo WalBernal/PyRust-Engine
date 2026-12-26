@@ -672,16 +672,61 @@ pub fn paint_hud_brackets(
     painter.line_segment([pos2(r, b), pos2(r, b - len)], s);
 }
 
-/// Emblema geométrico «MOTOR» clicable para volver a la bienvenida.
+const LOGO_PNG: &[u8] = include_bytes!("../assets/pyrust_logo.png");
+
+/// Decodifica el logotipo embebido de Py-Rust Engine para el icono de la ventana del SO.
+pub fn window_icon() -> egui::IconData {
+    if let Ok(img) = image::load_from_memory(LOGO_PNG) {
+        let rgba = img.to_rgba8();
+        let (width, height) = rgba.dimensions();
+        return egui::IconData {
+            rgba: rgba.into_raw(),
+            width,
+            height,
+        };
+    }
+    egui::IconData::default()
+}
+
+/// Carga (y cachea en el contexto de egui) la textura del logotipo de Py-Rust Engine.
+pub fn logo_texture(ctx: &egui::Context) -> Option<egui::TextureHandle> {
+    let id = egui::Id::unique("pyrust_engine_logo_tex");
+    if let Some(tex) = ctx.data(|d| d.get_temp::<egui::TextureHandle>(id)) {
+        return Some(tex);
+    }
+    let img = image::load_from_memory(LOGO_PNG).ok()?.to_rgba8();
+    let size = [img.width() as usize, img.height() as usize];
+    let color = egui::ColorImage::from_rgba_unmultiplied(size, img.as_raw());
+    let tex = ctx.load_texture("pyrust_engine_logo", color, egui::TextureOptions::LINEAR);
+    ctx.data_mut(|d| d.insert_temp(id, tex.clone()));
+    Some(tex)
+}
+
+/// Dibuja el logotipo pixel-art con antialiasing de Py-Rust Engine a tamaño `size × size`.
+pub fn paint_logo(ui: &mut Ui, size: f32) -> Response {
+    let (rect, response) = ui.allocate_exact_size(Vec2::splat(size), Sense::hover());
+    if ui.is_rect_visible(rect)
+        && let Some(tex) = logo_texture(ui.ctx())
+    {
+        ui.painter().image(
+            tex.id(),
+            rect,
+            Rect::from_min_max(Pos2::ZERO, pos2(1.0, 1.0)),
+            Color32::WHITE,
+        );
+    }
+    response
+}
+
+/// Emblema «Py-Rust Engine» clicable para volver a la bienvenida.
 pub fn brand_badge(ui: &mut Ui) -> Response {
-    let size = vec2(32.0, 32.0);
+    let size = vec2(34.0, 34.0);
     let (rect, response) = ui.allocate_exact_size(size, Sense::click());
     response.widget_info(|| egui::WidgetInfo::labeled(egui::Role::Button, true, "Inicio"));
     if ui.is_rect_visible(rect) {
         let hov = ui
             .ctx()
             .animate_bool_with_time(response.id.with("bh"), response.hovered(), 0.14);
-        let c = rect.center();
         let bg = lerp_color(theme::surface(), theme::accent().gamma_multiply(0.24), hov);
         ui.painter().rect_filled(rect, CornerRadius::same(8), bg);
         ui.painter().rect_stroke(
@@ -695,21 +740,13 @@ pub fn brand_badge(ui: &mut Ui) -> Response {
         );
         if hov > 0.55 {
             paint(ui.painter(), rect.shrink(7.0), Icon::Home, theme::accent());
-        } else {
-            // Diamante interior + núcleo cian (emblema del motor).
-            let r = 8.0;
-            ui.painter().add(Shape::convex_polygon(
-                vec![
-                    pos2(c.x, c.y - r),
-                    pos2(c.x + r, c.y),
-                    pos2(c.x, c.y + r),
-                    pos2(c.x - r, c.y),
-                ],
-                theme::accent().gamma_multiply(0.22 + 0.25 * hov),
-                Stroke::new(1.6, theme::accent()),
-            ));
-            ui.painter()
-                .circle_filled(c, 2.6 + hov * 0.6, theme::accent());
+        } else if let Some(tex) = logo_texture(ui.ctx()) {
+            ui.painter().image(
+                tex.id(),
+                rect.shrink(2.0),
+                Rect::from_min_max(Pos2::ZERO, pos2(1.0, 1.0)),
+                Color32::WHITE,
+            );
         }
     }
     response.on_hover_cursor(egui::CursorIcon::PointingHand)

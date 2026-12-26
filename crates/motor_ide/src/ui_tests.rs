@@ -369,3 +369,98 @@ fn escena_libre_sin_tilemap() {
     h.get_by_label("titulo");
     let _ = std::fs::remove_dir_all(dir);
 }
+
+#[test]
+fn quitar_y_reagregar_sprite_sin_conflicto_de_formas() {
+    let dir = temp("sprite_remove");
+    let root = dir.join("juego");
+    write(
+        &root,
+        "proyecto.json",
+        r#"{ "titulo": "Prueba", "escena": "escenas/principal.json" }"#,
+    );
+    write(
+        &root,
+        "escenas/principal.json",
+        r##"{ "nombre": "P", "entidades": [{ "nombre": "jugador", "posicion": [60, 60], "componentes": { "sprite": { "forma": "caja", "tamano": [16, 16], "color": "#5cc15a" } } }] }"##,
+    );
+    let mut h = harness(options(&dir, Some(root.clone()), Some("escenas/principal.json")));
+    h.run_steps(2);
+    h.get_by_label("jugador").click();
+    h.run_steps(2);
+    h.get_by_label("Sprite (aspecto)");
+    // Quitar el componente sprite usando el botón × de la tarjeta.
+    h.get_by_role_and_label(Role::Button, "×").click();
+    h.run_steps(2);
+    assert!(h.query_by_label("Sprite (aspecto)").is_none());
+    // Volver a agregar + sprite no debe generar clave conflictiva "forma".
+    h.get_by_label("+ sprite").click();
+    h.run_steps(2);
+    h.get_by_label("Sprite (aspecto)");
+    // Guardar y comprobar que el JSON guardado es válido y sin "forma" redundante.
+    h.key_press_modifiers(Modifiers::COMMAND, Key::S);
+    h.run_steps(2);
+    let saved = std::fs::read_to_string(full(&root, "escenas/principal.json")).unwrap();
+    let v: serde_json::Value = serde_json::from_str(&saved).unwrap();
+    let sp = &v["entidades"][0]["componentes"]["sprite"];
+    assert!(sp.get("forma").is_none(), "no debe quedar 'forma': {sp}");
+    assert!(sp.get("tamano").is_some(), "debe tener 'tamano': {sp}");
+    let _ = std::fs::remove_dir_all(dir);
+}
+
+#[test]
+fn script_eliminado_muestra_aviso_y_se_desvincula() {
+    let dir = temp("script_borrado");
+    let root = dir.join("juego");
+    write(
+        &root,
+        "proyecto.json",
+        r#"{ "titulo": "Prueba", "escena": "escenas/principal.json" }"#,
+    );
+    write(
+        &root,
+        "escenas/principal.json",
+        r#"{ "nombre": "P", "entidades": [{ "nombre": "jugador", "posicion": [60, 60], "componentes": { "script": "jugador.Jugador" } }] }"#,
+    );
+    let mut h = harness(options(&dir, Some(root.clone()), Some("escenas/principal.json")));
+    h.run_steps(2);
+    h.get_by_label("jugador").click();
+    h.run_steps(2);
+    h.get_by_label_contains("fue eliminado");
+    h.get_by_label("Desvincular").click();
+    h.run_steps(2);
+    assert!(h.query_by_label_contains("fue eliminado").is_none());
+    let _ = std::fs::remove_dir_all(dir);
+}
+
+#[test]
+fn escena_vacia_coloca_objeto_con_un_clic() {
+    let dir = temp("vacia_clic");
+    let root = dir.join("juego");
+    write(
+        &root,
+        "proyecto.json",
+        r#"{ "titulo": "Prueba", "escena": "escenas/principal.json" }"#,
+    );
+    write(
+        &root,
+        "escenas/principal.json",
+        r##"{ "nombre": "P", "fondo": "#101624", "entidades": [] }"##,
+    );
+    let mut h = harness(options(&dir, Some(root.clone()), None));
+    h.run_steps(2);
+    h.get_by_label("Tu lienzo está en blanco");
+    h.get_by_label("Añadir objeto").click();
+    h.run_steps(2);
+    assert!(h.query_by_label("Tu lienzo está en blanco").is_none());
+    h.get_by_label("objeto_1");
+    let _ = std::fs::remove_dir_all(dir);
+}
+
+#[test]
+fn logo_pyrust_engine_decodifica_correctamente() {
+    let icon = crate::icons::window_icon();
+    assert_eq!(icon.width, 128);
+    assert_eq!(icon.height, 128);
+    assert_eq!(icon.rgba.len(), 128 * 128 * 4);
+}
